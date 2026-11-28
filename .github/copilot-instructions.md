@@ -20,7 +20,10 @@ CLI. Прямой API-доступ остаётся заблокированны
 спонсированных сообщений и вынесен в отдельный будущий пункт. Веб-интерфейс
 MVP-04 запускается только на localhost через `scripts/start_gui.ps1`:
 аутентификация, лента, поиск, теги, правила, закладки и источники; LAN, CDN и
-публичный deployment не включаются.
+публичный deployment не включаются. FUTURE-04 добавляет единый каталог тегов,
+локальные контекстные предложения, preview/apply и независимое provenance
+ручного, правилового и контекстного назначения; анализ не использует сеть,
+скачиваемую модель, Telegram-сессию или scheduler.
 
 ## Repository Map
 
@@ -39,6 +42,7 @@ MVP-04 запускается только на localhost через `scripts/st
 | `.github/skills/` | A step command must appear in a chat that lists skills |
 | `.github/instructions/` | You need path-scoped rules |
 | `src/telegram_knowledge_base/` | You are changing application layers: domain, use cases, adapters or web |
+| `src/telegram_knowledge_base/adapters/tagging/` | You are changing the local offline contextual tag engine |
 | `src/telegram_knowledge_base/web/templates/` | You are changing server-rendered pages or fragments |
 | `tests/` | You are adding offline unit or integration tests |
 | `data/` (planned, local runtime data) | You are handling the local database or other persistent user data |

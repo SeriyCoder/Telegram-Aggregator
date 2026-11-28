@@ -86,6 +86,13 @@ def set_bookmark(
     store.set_bookmark(source_id, message_id, present)
 
 
+def ensure_tag(store: KnowledgeStore, name: str, color: str | None = None) -> Tag:
+    display_name = normalize_phrase(name)
+    key = normalize_tag_key(display_name)
+    existing = store.find_tag_by_key(key)
+    return existing or store.create_tag(display_name, key, color)
+
+
 def query_posts(store: KnowledgeStore, query: PostQuery) -> PostPage:
     return store.query_posts(validate_query(query))
 

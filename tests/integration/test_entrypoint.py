@@ -49,6 +49,47 @@ def test_status_reports_counts_without_printing_post_content(
     assert "private post text" not in output
 
 
+def test_tagging_cli_keeps_combined_analysis_without_printing_content(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    database = tmp_path / "data" / "knowledge.sqlite3"
+    monkeypatch.setenv("TKB_DATA_DIR", str(database.parent))
+    initialize_database(database)
+    repository = Repository(database)
+    repository.save_import(
+        Source("123", None, "Synthetic", True, True),
+        [
+            Post(1, "Python data SQL", "2026-01-01T00:00:00Z"),
+            Post(2, "Python data SQLite", "2026-01-02T00:00:00Z"),
+        ],
+    )
+    repository.create_tag("Python", "python", None)
+    monkeypatch.setattr(
+        sys, "argv", ["telegram_knowledge_base", "tagging", "analyze", "123"]
+    )
+
+    assert main() == 0
+    output = capsys.readouterr().out
+    run = repository.list_tagging_runs("123")[0]
+    assert "python data" in {
+        suggestion.key for suggestion in repository.list_tag_suggestions("123")
+    }
+    assert {preview.message_id for preview in repository.list_tag_previews(run.id)} == {
+        1,
+        2,
+    }
+    assert "Suggestions:" in output
+    assert "Assignments: 2" in output
+    assert "Python data" not in output
+
+
 def test_invalid_configuration_reports_failure_without_disclosing_secrets(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,

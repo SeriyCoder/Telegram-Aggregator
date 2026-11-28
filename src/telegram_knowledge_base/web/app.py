@@ -4,6 +4,7 @@
 import secrets
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -12,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 
 from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
 from telegram_knowledge_base.application.auth import (
     login,
     logout,
@@ -19,18 +21,29 @@ from telegram_knowledge_base.application.auth import (
 )
 from telegram_knowledge_base.application.knowledge import (
     create_filter_rule,
-    create_tag,
     create_tag_rule,
     delete_filter_rule,
     delete_tag,
     delete_tag_rule,
+    ensure_tag,
     query_posts,
     set_bookmark,
     set_filter_rule_enabled,
     set_manual_tag,
     set_tag_rule_enabled,
 )
+from telegram_knowledge_base.application.tagging import (
+    analyze_source_tags,
+    apply_tagging_run,
+    approve_tag_suggestion,
+    approve_tag_suggestions,
+    normalize_color,
+    reject_tag_suggestion,
+    reject_tag_suggestions,
+    set_context_tag_blocked,
+)
 from telegram_knowledge_base.config.settings import Settings, load_settings
+from telegram_knowledge_base.domain.models import TaggingRun
 from telegram_knowledge_base.web.dependencies import (
     AuthenticationRequired,
     authenticated,
@@ -55,6 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Telegram Knowledge Base", docs_url=None, redoc_url=None)
     app.state.repository = Repository(current.database_path)
     app.state.settings = current
+    app.state.tagging_engine = LocalTaggingEngine()
     templates = Jinja2Templates(directory=str(_PACKAGE / "templates"))
     app.mount(
         "/static",
@@ -218,23 +232,141 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         source_id: str,
         message_id: int,
         request: Request,
-        tag_id: int = Form(),
+        tag_id: int | None = Form(None),
+        tag_name: str | None = Form(None),
         present: str | None = Form(None),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
-        set_manual_tag(store, source_id, message_id, tag_id, present == "on")
+        selected_tag_id = tag_id
+        if selected_tag_id is None and tag_name:
+            selected_tag_id = ensure_tag(store, tag_name).id
+        if selected_tag_id is None:
+            raise HTTPException(status_code=400, detail="A tag is required.")
+        set_manual_tag(store, source_id, message_id, selected_tag_id, present == "on")
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/posts/{source_id}/{message_id}/tags/{tag_id}/block")
+    def block_context_tag_post(
+        source_id: str,
+        message_id: int,
+        tag_id: int,
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        set_context_tag_blocked(store, source_id, message_id, tag_id, True)
         return RedirectResponse("/", status_code=303)
 
     @app.get("/tags", response_class=HTMLResponse)
     def tags_get(
         request: Request, store: Repository = Depends(authenticated)
     ) -> Response:
-        tags = store.list_tags()
-        rules = {tag.id: store.list_tag_rules(tag.id) for tag in tags}
+        all_tags = store.list_tags()
+        sources = store.list_sources()
+        view = request.query_params.get("view", "all")
+        if view not in {"all", "mine", "suggestions", "rejected", "assignments"}:
+            view = "all"
+        selected_sources = request.query_params.getlist("source")
+        if not selected_sources and len(sources) == 1:
+            selected_sources = [sources[0].telegram_id]
+        selected_set = set(selected_sources)
+        tags = store.list_manual_tags() if view == "mine" else all_tags
+        rules = (
+            {tag.id: store.list_tag_rules(tag.id) for tag in all_tags}
+            if view == "assignments"
+            else {}
+        )
+        suggestions = store.list_tag_suggestions(
+            selected_sources[0] if len(selected_sources) == 1 else None,
+            status="rejected" if view == "rejected" else "pending",
+            engine_version=(
+                app.state.tagging_engine.version if view == "suggestions" else None
+            ),
+        )
+        if len(selected_sources) > 1:
+            suggestions = [
+                suggestion
+                for suggestion in suggestions
+                if suggestion.source_id in selected_set
+            ]
+        stale_suggestions = False
+        if view == "suggestions":
+            pending = store.list_tag_suggestions(
+                selected_sources[0] if len(selected_sources) == 1 else None,
+                status="pending",
+                engine_version=None,
+            )
+            if len(selected_sources) > 1:
+                pending = [
+                    suggestion
+                    for suggestion in pending
+                    if suggestion.source_id in selected_set
+                ]
+            visible_ids = {suggestion.id for suggestion in suggestions}
+            stale_suggestions = any(
+                suggestion.id not in visible_ids for suggestion in pending
+            )
+        all_runs = store.list_tagging_runs()
+        filtered_runs = [
+            run for run in all_runs if not selected_set or run.source_id in selected_set
+        ]
+        latest_suggestion_runs: dict[str, TaggingRun] = {}
+        latest_assignment_runs: dict[str, TaggingRun] = {}
+        for run in filtered_runs:
+            if run.analysis_target != "assignments":
+                latest_suggestion_runs.setdefault(run.source_id, run)
+            if run.analysis_target != "suggestions":
+                latest_assignment_runs.setdefault(run.source_id, run)
+        suggestion_runs = list(latest_suggestion_runs.values())
+        assignment_runs = list(latest_assignment_runs.values())
+        runs = assignment_runs if view == "assignments" else suggestion_runs
+        run_previews = (
+            [
+                (run, store.list_tag_previews(run.id))
+                for run in runs
+                if run.status == "preview"
+            ]
+            if view == "assignments"
+            else []
+        )
+        source_post_counts = store.count_posts_by_source() if run_previews else {}
+        minimum_confidence = (
+            assignment_runs[0].minimum_confidence if assignment_runs else 0.65
+        )
+        minimum_suggestion_coverage = (
+            suggestion_runs[0].minimum_suggestion_coverage if suggestion_runs else 0.05
+        )
+        needs_reanalysis = view == "suggestions" and (
+            not runs
+            or stale_suggestions
+            or any(
+                run.engine_version != app.state.tagging_engine.version for run in runs
+            )
+        )
         return content_response(
-            request, templates, "tags.html", {"tags": tags, "rules": rules}
+            request,
+            templates,
+            "tags.html",
+            {
+                "tags": tags,
+                "all_tags": all_tags,
+                "rules": rules,
+                "sources": sources,
+                "suggestions": suggestions,
+                "runs": runs,
+                "run_previews": run_previews,
+                "source_post_counts": source_post_counts,
+                "view": view,
+                "selected_sources": selected_sources,
+                "minimum_confidence": minimum_confidence,
+                "minimum_suggestion_coverage": minimum_suggestion_coverage,
+                "needs_reanalysis": needs_reanalysis,
+                "rules_open": view == "assignments"
+                and request.query_params.get("rules") == "open",
+            },
         )
 
     @app.post("/tags")
@@ -246,43 +378,201 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
-        create_tag(store, name, color or None)
-        return RedirectResponse("/tags", status_code=303)
+        tag = ensure_tag(store, name, normalize_color(color) if color else None)
+        return RedirectResponse(
+            f"/tags?view=all#tag-{tag.id}",
+            status_code=303,
+        )
+
+    @app.post("/tagging/analyze")
+    def tagging_analyze(
+        request: Request,
+        source_id: str | None = Form(None),
+        source_ids: list[str] | None = Form(None),
+        minimum_confidence: float = Form(0.65),
+        minimum_suggestion_coverage: float = Form(0.05),
+        analysis_target: str = Form("suggestions"),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        if analysis_target not in {"suggestions", "assignments"}:
+            raise HTTPException(status_code=400, detail="Invalid analysis target.")
+        selected_sources = list(dict.fromkeys(source_ids or []))
+        if source_id and source_id not in selected_sources:
+            selected_sources.append(source_id)
+        if not selected_sources:
+            raise HTTPException(status_code=400, detail="Select at least one source.")
+        for selected_source in selected_sources:
+            analyze_source_tags(
+                store,
+                app.state.tagging_engine,
+                selected_source,
+                minimum_confidence,
+                minimum_suggestion_coverage,
+                include_suggestions=analysis_target == "suggestions",
+                include_assignments=analysis_target == "assignments",
+            )
+        return RedirectResponse(
+            _tag_catalog_url(analysis_target, selected_sources, analysis_target),
+            status_code=303,
+        )
+
+    @app.post("/tag-suggestions/{suggestion_id}/approve")
+    def tag_suggestion_approve(
+        suggestion_id: int,
+        request: Request,
+        name: str = Form(),
+        merge_tag_id: str | None = Form(None),
+        return_source_ids: list[str] | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        merge_id = int(merge_tag_id) if merge_tag_id else None
+        approve_tag_suggestion(store, suggestion_id, name, merge_id)
+        return RedirectResponse(
+            _tag_catalog_url("suggestions", return_source_ids, "suggestions"),
+            status_code=303,
+        )
+
+    @app.post("/tag-suggestions/{suggestion_id}/reject")
+    def tag_suggestion_reject(
+        suggestion_id: int,
+        request: Request,
+        return_source_ids: list[str] | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        reject_tag_suggestion(store, suggestion_id)
+        return RedirectResponse(
+            _tag_catalog_url("suggestions", return_source_ids, "suggestions"),
+            status_code=303,
+        )
+
+    @app.post("/tag-suggestions/bulk-approve")
+    def tag_suggestion_bulk_approve(
+        request: Request,
+        approve_ids: list[int] | None = Form(None),
+        reject_ids: list[int] | None = Form(None),
+        return_source_ids: list[str] | None = Form(None),
+        color: str = Form("#3b82f6"),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        selected = set(approve_ids or [])
+        if not selected:
+            raise HTTPException(status_code=400, detail="Select tag suggestions.")
+        if selected.intersection(reject_ids or []):
+            raise HTTPException(
+                status_code=400,
+                detail="A tag suggestion cannot have two decisions.",
+            )
+        approve_tag_suggestions(store, list(selected), color)
+        return RedirectResponse(
+            _tag_catalog_url("suggestions", return_source_ids, "suggestions"),
+            status_code=303,
+        )
+
+    @app.post("/tag-suggestions/bulk-reject")
+    def tag_suggestion_bulk_reject(
+        request: Request,
+        approve_ids: list[int] | None = Form(None),
+        reject_ids: list[int] | None = Form(None),
+        suggestion_ids: list[int] | None = Form(None),
+        return_source_ids: list[str] | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        selected = set(reject_ids or suggestion_ids or [])
+        if selected.intersection(approve_ids or []):
+            raise HTTPException(
+                status_code=400,
+                detail="A tag suggestion cannot have two decisions.",
+            )
+        if not selected:
+            raise HTTPException(status_code=400, detail="Select tag suggestions.")
+        reject_tag_suggestions(store, list(selected))
+        return RedirectResponse(
+            _tag_catalog_url("suggestions", return_source_ids, "suggestions"),
+            status_code=303,
+        )
+
+    @app.post("/tagging/runs/{run_id}/apply")
+    def tagging_run_apply(
+        run_id: int,
+        request: Request,
+        return_source_ids: list[str] | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            apply_tagging_run(store, run_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Invalid assignment run."
+            ) from None
+        return RedirectResponse(
+            _tag_catalog_url("assignments", return_source_ids, "assignments"),
+            status_code=303,
+        )
 
     @app.post("/tags/{tag_id}/rules")
     def tag_rule_create(
         tag_id: int,
         request: Request,
         phrase: str = Form(),
+        return_source_ids: list[str] | None = Form(None),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
         create_tag_rule(store, tag_id, phrase)
-        return RedirectResponse("/tags", status_code=303)
+        return RedirectResponse(
+            _tag_catalog_url(
+                "assignments", return_source_ids, "rules", rules_open=True
+            ),
+            status_code=303,
+        )
 
     @app.post("/tag-rules/{rule_id}/toggle")
     def tag_rule_toggle(
         rule_id: int,
         request: Request,
         enabled: str | None = Form(None),
+        return_source_ids: list[str] | None = Form(None),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
         set_tag_rule_enabled(store, rule_id, enabled == "on")
-        return RedirectResponse("/tags", status_code=303)
+        return RedirectResponse(
+            _tag_catalog_url(
+                "assignments", return_source_ids, "rules", rules_open=True
+            ),
+            status_code=303,
+        )
 
     @app.post("/tag-rules/{rule_id}/delete")
     def tag_rule_remove(
         rule_id: int,
         request: Request,
+        return_source_ids: list[str] | None = Form(None),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
         delete_tag_rule(store, rule_id)
-        return RedirectResponse("/tags", status_code=303)
+        return RedirectResponse(
+            _tag_catalog_url(
+                "assignments", return_source_ids, "rules", rules_open=True
+            ),
+            status_code=303,
+        )
 
     @app.post("/tags/{tag_id}/delete")
     def tag_remove(
@@ -405,6 +695,21 @@ def authenticated_or_false(store: Repository, request: Request) -> bool:
     from telegram_knowledge_base.application.auth import authenticate
 
     return authenticate(store, request.cookies.get(_SESSION_COOKIE))
+
+
+def _tag_catalog_url(
+    view: str,
+    source_ids: list[str] | None,
+    anchor: str | None = None,
+    *,
+    rules_open: bool = False,
+) -> str:
+    parameters: list[tuple[str, str]] = [("view", view)]
+    parameters.extend(("source", source_id) for source_id in source_ids or [])
+    if rules_open:
+        parameters.append(("rules", "open"))
+    target = f"/tags?{urlencode(parameters)}"
+    return f"{target}#{anchor}" if anchor else target
 
 
 def login_response(store: Repository, password: str) -> Response:

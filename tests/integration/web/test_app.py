@@ -1,7 +1,18 @@
+import re
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 from web_helpers import csrf_token
 
-CONTENT_ROUTES = ["/", "/tags", "/tags?view=suggestions", "/filters", "/sources"]
+CONTENT_ROUTES = [
+    "/",
+    "/tags",
+    "/tags?view=suggestions",
+    "/tags?view=assignments",
+    "/filters",
+    "/sources",
+]
 
 
 def test_every_content_route_requires_authentication(client: TestClient) -> None:
@@ -175,8 +186,497 @@ def test_authenticated_tag_catalogue_exposes_all_mine_and_suggestions_views(
 
     assert page.status_code == 200
     assert "Все теги" in page.text
-    assert "Мои теги" in page.text
-    assert "Предложения" in page.text
+    assert "База тегов" in page.text
+    assert "Добавленные мной" in page.text
+    assert "Предложения тегов" in page.text
+    assert "Назначения постам" in page.text
+    assert "Отклонённые" in page.text
+    assert "Создать предложения" in page.text
+    assert "Добавить свой тег" in page.text
+
+
+def test_tag_thresholds_persist_and_suggestion_coverage_filters(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    repository = Repository(web_database)
+    repository.save_import(
+        Source("1001", None, "Synthetic Tech", True, True),
+        [
+            Post(5, "rare blue", "2026-01-05T00:00:00Z"),
+            Post(6, "rare blue", "2026-01-06T00:00:00Z"),
+            Post(7, "mountain gold", "2026-01-07T00:00:00Z"),
+            Post(8, "river silver", "2026-01-08T00:00:00Z"),
+            Post(9, "summer lavender", "2026-01-09T00:00:00Z"),
+            Post(10, "winter orange", "2026-01-10T00:00:00Z"),
+        ],
+    )
+    token = csrf_token(client.get("/tags?view=suggestions").text)
+    origin = {"Origin": "http://127.0.0.1:8765"}
+
+    prepared = client.post(
+        "/tagging/analyze",
+        data={
+            "source_id": "1001",
+            "minimum_confidence": "0.35",
+            "analysis_target": "assignments",
+            "csrf_token": token,
+        },
+        headers=origin,
+    )
+    assert prepared.status_code == 303
+    client.post(
+        "/tagging/analyze",
+        data={
+            "source_id": "1001",
+            "minimum_confidence": "0.35",
+            "minimum_suggestion_coverage": "0",
+            "csrf_token": token,
+        },
+        headers=origin,
+    )
+    assert "rare blue" in {
+        suggestion.key for suggestion in repository.list_tag_suggestions("1001")
+    }
+
+    response = client.post(
+        "/tagging/analyze",
+        data={
+            "source_id": "1001",
+            "minimum_confidence": "0.35",
+            "minimum_suggestion_coverage": "0.25",
+            "csrf_token": token,
+        },
+        headers=origin,
+    )
+    refreshed = client.get("/tags?view=suggestions&source=1001")
+    assignment_page = client.get("/tags?view=assignments&source=1001")
+
+    assert response.status_code in {302, 303}
+    for html, field, value in (
+        (refreshed.text, "minimum_suggestion_coverage", "0.25"),
+        (assignment_page.text, "minimum_confidence", "0.35"),
+    ):
+        selector = re.search(rf'<select name="{field}">(.*?)</select>', html, re.DOTALL)
+        assert selector is not None
+        assert re.search(
+            rf'<option value="{re.escape(value)}"\s+selected', selector.group(1)
+        )
+    assert "Engine обновился" not in refreshed.text
+    assert repository.list_tag_suggestions("1001") == []
+
+    client.post(
+        "/tagging/analyze",
+        data={
+            "source_id": "1001",
+            "minimum_confidence": "0.35",
+            "minimum_suggestion_coverage": "0.95",
+            "csrf_token": token,
+        },
+        headers=origin,
+    )
+    assert repository.list_tagging_runs("1001")[0].minimum_suggestion_coverage == 0.95
+    assert repository.list_tag_suggestions("1001") == []
+
+
+def test_tagging_analysis_accepts_multiple_sources(client: TestClient) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    page = client.get("/tags?view=suggestions")
+    token = csrf_token(page.text)
+
+    response = client.post(
+        "/tagging/analyze",
+        data={
+            "source_ids": ["1001", "1002"],
+            "minimum_confidence": "0.95",
+            "minimum_suggestion_coverage": "0.95",
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    result = client.get("/tags?view=suggestions")
+
+    assert response.status_code in {302, 303}
+    assert "multiple-source" not in result.text
+    assert "Источник 1001" in result.text or "1001" in result.text
+    assert "Источник 1002" in result.text or "1002" in result.text
+
+
+def test_suggesting_names_preserves_saved_assignment_previews(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
+    from telegram_knowledge_base.domain.models import Post, PostQuery, Source
+    from telegram_knowledge_base.domain.tagging import TagAssignment, TagOrigin
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    repository.save_import(
+        Source("1001", None, "Synthetic Tech", True, True),
+        [
+            Post(5, "Python data topics", "2026-01-05T00:00:00Z"),
+            Post(6, "Python data sources", "2026-01-06T00:00:00Z"),
+        ],
+    )
+    tag = repository.create_tag("Python", "python", None)
+    previous = repository.save_tagging_analysis(
+        "1001",
+        LocalTaggingEngine.version,
+        0.95,
+        None,
+        [TagAssignment("1001", 1, tag.id, TagOrigin.CONTEXT, 0.95)],
+    )
+    empty = repository.save_tagging_analysis(
+        "1002", LocalTaggingEngine.version, 0.95, None, []
+    )
+    saved_preview = repository.list_tag_previews(previous.id)
+    token = csrf_token(client.get("/tags?view=suggestions&source=1001").text)
+    request_data = {
+        "source_ids": ["1001", "1002"],
+        "minimum_confidence": "0.35",
+        "minimum_suggestion_coverage": "0",
+        "analysis_target": "suggestions",
+        "csrf_token": token,
+    }
+
+    response = client.post(
+        "/tagging/analyze",
+        data=request_data,
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    for source_id in ("1001", "1002"):
+        new_run = repository.list_tagging_runs(source_id)[0]
+        assert repository.list_tag_previews(new_run.id) == []
+    suggestion_run = repository.list_tagging_runs("1001")[0]
+    invalid_apply = client.post(
+        f"/tagging/runs/{suggestion_run.id}/apply",
+        data={"csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert invalid_apply.status_code == 400
+    assert repository.list_tag_previews(previous.id) == saved_preview
+    assert "python data" in {
+        suggestion.key for suggestion in repository.list_tag_suggestions("1001")
+    }
+    assert repository.query_posts(PostQuery(tag_keys=("python",))).items == []
+    assignments = client.get("/tags?view=assignments&source=1001&source=1002")
+    assert f'action="/tagging/runs/{previous.id}/apply"' in assignments.text
+    assert f'action="/tagging/runs/{empty.id}/apply"' in assignments.text
+    confidence = re.search(
+        r'<select name="minimum_confidence">(.*?)</select>', assignments.text, re.DOTALL
+    )
+    assert confidence is not None
+    assert re.search(r'<option value="0\.95"\s+selected', confidence.group(1))
+
+    assert repository.apply_tagging_run(previous.id) == 1
+    client.post(
+        "/tagging/analyze",
+        data=request_data,
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    after_apply = client.get("/tags?view=assignments&source=1001")
+    assert 'action="/tagging/runs/' not in after_apply.text
+    assert len(repository.query_posts(PostQuery(tag_keys=("python",))).items) == 1
+
+
+def test_suggesting_names_does_not_run_assignment_engine(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/tags?view=suggestions").text)
+
+    def reject_assignments(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Suggestion search must not calculate assignments.")
+
+    monkeypatch.setattr(LocalTaggingEngine, "assign_tags", reject_assignments)
+    response = client.post(
+        "/tagging/analyze",
+        data={
+            "source_ids": ["1001"],
+            "analysis_target": "suggestions",
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+
+
+def test_preparing_assignments_preserves_pending_tag_suggestions(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
+    from telegram_knowledge_base.domain.models import PostQuery
+    from telegram_knowledge_base.domain.tagging import TagSuggestionCandidate
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    tag = repository.create_tag("Python", "python", None)
+    repository.save_tagging_analysis(
+        "1001",
+        LocalTaggingEngine.version,
+        0.65,
+        [TagSuggestionCandidate("Keep candidate", "keep candidate", 0.5, 2, ())],
+        [],
+    )
+    repository.save_tagging_analysis(
+        "1002",
+        LocalTaggingEngine.version,
+        0.65,
+        [TagSuggestionCandidate("Other candidate", "other candidate", 0.5, 2, ())],
+        [],
+    )
+    before = {
+        source_id: repository.list_tag_suggestions(source_id)
+        for source_id in ("1001", "1002")
+    }
+    page = client.get("/tags?view=assignments&source=1001&source=1002")
+    token = csrf_token(page.text)
+
+    response = client.post(
+        "/tagging/analyze",
+        data={
+            "source_ids": ["1001", "1002"],
+            "minimum_confidence": "0.95",
+            "minimum_suggestion_coverage": "0.05",
+            "analysis_target": "assignments",
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    assert (
+        response.headers["location"]
+        == "/tags?view=assignments&source=1001&source=1002#assignments"
+    )
+    for source_id, suggestions in before.items():
+        assert repository.list_tag_suggestions(source_id) == suggestions
+    assert repository.query_posts(PostQuery(tag_keys=("python",))).items == []
+    run = repository.list_tagging_runs("1001")[0]
+    assert {item.message_id for item in repository.list_tag_previews(run.id)} == {1, 3}
+    empty_run = repository.list_tagging_runs("1002")[0]
+    assert repository.list_tag_previews(empty_run.id) == []
+
+    apply = client.post(
+        f"/tagging/runs/{run.id}/apply",
+        data={"csrf_token": token, "return_source_ids": ["1001", "1002"]},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert (
+        apply.headers["location"]
+        == "/tags?view=assignments&source=1001&source=1002#assignments"
+    )
+    assert {
+        item.post.message_id
+        for item in repository.query_posts(PostQuery(tag_keys=("python",))).items
+    } == {1, 3}
+    for source_id, suggestions in before.items():
+        assert repository.list_tag_suggestions(source_id) == suggestions
+    assert tag.id > 0
+
+
+def test_assignment_analysis_keeps_warning_about_outdated_suggestions(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.tagging import TagSuggestionCandidate
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    repository.save_tagging_analysis(
+        "1001",
+        "obsolete-engine",
+        0.65,
+        [TagSuggestionCandidate("Old candidate", "old candidate", 0.5, 2, ())],
+        [],
+    )
+    token = csrf_token(client.get("/tags?view=assignments&source=1001").text)
+
+    client.post(
+        "/tagging/analyze",
+        data={
+            "source_ids": ["1001"],
+            "minimum_confidence": "0.95",
+            "analysis_target": "assignments",
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/tags?view=suggestions&source=1001")
+    assert "Алгоритм обновился" in page.text
+    assert repository.list_tag_suggestions("1001", engine_version=None)[0].name == (
+        "Old candidate"
+    )
+
+
+def test_literal_rule_actions_return_to_the_assignment_tab(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    tag = repository.create_tag("Python", "python", None)
+    token = csrf_token(client.get("/tags?view=assignments").text)
+
+    created = client.post(
+        f"/tags/{tag.id}/rules",
+        data={"phrase": "python", "csrf_token": token, "return_source_ids": ["1001"]},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    rule = repository.list_tag_rules(tag.id)[0]
+    toggled = client.post(
+        f"/tag-rules/{rule.id}/toggle",
+        data={"csrf_token": token, "return_source_ids": ["1001"]},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    removed = client.post(
+        f"/tag-rules/{rule.id}/delete",
+        data={"csrf_token": token, "return_source_ids": ["1001"]},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert all(
+        response.headers["location"]
+        == "/tags?view=assignments&source=1001&rules=open#rules"
+        for response in (created, toggled, removed)
+    )
+    after_create = client.get(created.headers["location"])
+    assert '<details class="rule-editor" open>' in after_create.text
+    assert repository.list_tag_rules(tag.id) == []
+
+
+def test_bulk_approve_preserves_sources_and_returns_to_selection(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.tagging import TagSuggestionCandidate
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    repository = Repository(web_database)
+    repository.save_tagging_analysis(
+        "1001",
+        "test-engine",
+        0.65,
+        [
+            TagSuggestionCandidate(
+                "Python data",
+                "python data",
+                0.2,
+                2,
+                (("1001", 1),),
+            )
+        ],
+        [],
+    )
+    page = client.get("/tags?view=suggestions&source=1001")
+    token = csrf_token(page.text)
+    suggestion = repository.list_tag_suggestions("1001", engine_version=None)[0]
+
+    response = client.post(
+        "/tag-suggestions/bulk-approve",
+        data={
+            "approve_ids": [str(suggestion.id)],
+            "return_source_ids": ["1001"],
+            "color": "#0f766e",
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=False,
+    )
+    tag = repository.find_tag_by_key("python data")
+
+    assert response.status_code in {302, 303}
+    assert response.headers["location"].endswith("#suggestions")
+    assert "source=1001" in response.headers["location"]
+    assert tag is not None
+    assert tag.color == "#0f766e"
 
 
 def test_logout_revokes_cookie_and_returns_to_login(client: TestClient) -> None:

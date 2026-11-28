@@ -1,49 +1,420 @@
 {% extends "base.html" %}
-{% block title %}Теги{% endblock %}
+{% macro preserved_sources() -%}
+  {% for source_id in selected_sources %}
+  <input type="hidden" name="return_source_ids" value="{{ source_id }}">
+  {% endfor %}
+{%- endmacro %}
+{% macro tab_url(target) -%}
+/tags?view={{ target }}{% for source_id in selected_sources %}&amp;source={{ source_id|urlencode }}{% endfor %}
+{%- endmacro %}
+{% macro source_fields() -%}
+<fieldset>
+  <legend>Источники</legend>
+  <div class="source-options">
+    {% for source in sources %}
+    <label class="check-row">
+      <input type="checkbox" name="source_ids" value="{{ source.telegram_id }}" {% if source.telegram_id in selected_sources %}checked{% endif %}>
+      {{ source.title }}
+    </label>
+    {% endfor %}
+  </div>
+  <p class="muted">Выберите один или несколько источников. Каждый анализируется отдельно.</p>
+</fieldset>
+{%- endmacro %}
+{% macro color_palette(field_name, selected="#3b82f6") -%}
+<div class="color-palette">
+  {% for value, label, color_class in [
+    ("#3b82f6", "Синий", "blue"),
+    ("#0ea5e9", "Голубой", "sky"),
+    ("#0891b2", "Бирюзовый", "cyan"),
+    ("#0f766e", "Изумрудный", "teal"),
+    ("#16a34a", "Зелёный", "green"),
+    ("#65a30d", "Лаймовый", "lime"),
+    ("#ca8a04", "Жёлтый", "yellow"),
+    ("#d97706", "Янтарный", "amber"),
+    ("#ea580c", "Оранжевый", "orange"),
+    ("#dc2626", "Красный", "red"),
+    ("#e11d48", "Розовый", "rose"),
+    ("#db2777", "Фуксия", "pink"),
+    ("#7c3aed", "Фиолетовый", "violet"),
+    ("#4f46e5", "Индиго", "indigo"),
+    ("#9333ea", "Пурпурный", "purple"),
+    ("#92400e", "Коричневый", "brown"),
+    ("#475569", "Графит", "slate"),
+    ("#64748b", "Серый", "gray")
+  ] %}
+  <label class="color-option" title="{{ label }}">
+    <input type="radio" name="{{ field_name }}" value="{{ value }}" aria-label="{{ label }}" {% if selected == value %}checked{% endif %}>
+    <span class="color-swatch color-{{ color_class }}" aria-hidden="true"></span>
+  </label>
+  {% endfor %}
+</div>
+{%- endmacro %}
+{% block title %}База тегов{% endblock %}
 {% block content %}
-<h1>Теги и автоправила</h1>
-<section class="panel">
-  <form class="inline-create" method="post" action="/tags">
+{% set confidence_presets = [0.35, 0.5, 0.65, 0.8, 0.9, 0.95] %}
+<section class="page-heading">
+  <div>
+    <p class="eyebrow">Работа с тегами</p>
+    {% if view == "assignments" %}
+    <h1>Назначение тегов постам</h1>
+    <p class="muted">Предпросмотр и правила для уже существующих тегов.</p>
+    {% else %}
+    <h1>База тегов</h1>
+    <p class="muted">Общий словарь названий. Добавление в базу не прикрепляет тег к постам.</p>
+    {% endif %}
+  </div>
+</section>
+<nav class="tab-list" aria-label="Разделы работы с тегами">
+  <a class="button {% if view == 'all' %}{% else %}secondary{% endif %}" href="{{ tab_url('all') }}">Все теги</a>
+  <a class="button {% if view == 'mine' %}{% else %}secondary{% endif %}" href="{{ tab_url('mine') }}">Добавленные мной</a>
+  <a class="button {% if view == 'suggestions' %}{% else %}secondary{% endif %}" href="{{ tab_url('suggestions') }}">Предложения тегов</a>
+  <a class="button {% if view == 'rejected' %}{% else %}secondary{% endif %}" href="{{ tab_url('rejected') }}">Отклонённые</a>
+  <a class="button {% if view == 'assignments' %}{% else %}secondary{% endif %}" href="{{ tab_url('assignments') }}">Назначения постам</a>
+</nav>
+
+{% if view != "assignments" %}
+<section class="panel tags-workshop">
+  <div class="section-heading">
+    <div>
+      <p class="eyebrow">Мастерская</p>
+      <h2>Автоматически предложить теги</h2>
+    </div>
+    <details class="help-panel">
+      <summary>Как это работает?</summary>
+      <ol>
+        <li>Выберите источники и нажмите «Создать предложения». Анализ локально ищет новые названия и открывает список для проверки; постам теги не назначаются.</li>
+        <li>Чтобы принять несколько названий, отметьте «В базу» и нажмите «Добавить выбранные в базу». Чтобы отклонить, отметьте «Отклонить» и нажмите «Отклонить выбранные». Отклонение не удаляет публикации.</li>
+        <li>Обрабатывайте эти группы по очереди: после нажатия кнопки страница обновляется и остальные галочки сбрасываются. Две галочки на одном предложении одновременно ставить нельзя.</li>
+        <li>Если название неверное, например «Саудовский аравия», исправьте его на «Саудовская Аравия» в поле и нажмите рядом «Добавить в базу». Массовая кнопка изменения поля не учитывает.</li>
+      </ol>
+      <p>Поиск названий не создаёт и не изменяет назначения. Отклонённые названия сохраняются отдельно. Данные не отправляются наружу.</p>
+    </details>
+  </div>
+  <form class="analysis-form" method="post" action="/tagging/analyze">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Название тега<input name="name" required></label>
-    <label>Цвет<input name="color" type="color" value="#3b82f6"></label>
-    <button type="submit">Создать</button>
+    {{ source_fields() }}
+    <div class="threshold-grid">
+      <label>Редкость предложения
+        <select name="minimum_suggestion_coverage">
+          <option value="0" {% if minimum_suggestion_coverage == 0 %}selected{% endif %}>Все повторяющиеся</option>
+          <option value="0.01" {% if minimum_suggestion_coverage == 0.01 %}selected{% endif %}>От 1% постов</option>
+          <option value="0.03" {% if minimum_suggestion_coverage == 0.03 %}selected{% endif %}>От 3% постов</option>
+          <option value="0.05" {% if minimum_suggestion_coverage == 0.05 %}selected{% endif %}>От 5% постов</option>
+          <option value="0.1" {% if minimum_suggestion_coverage == 0.1 %}selected{% endif %}>От 10% постов</option>
+          <option value="0.15" {% if minimum_suggestion_coverage == 0.15 %}selected{% endif %}>От 15% постов</option>
+          <option value="0.25" {% if minimum_suggestion_coverage == 0.25 %}selected{% endif %}>От 25% постов</option>
+        </select>
+        <span class="muted">Ниже значение — больше предложений, но и больше шума.</span>
+      </label>
+    </div>
+    <details class="help-panel compact-help coverage-help">
+      <summary>Что означает редкость предложения?</summary>
+      <p>Процент показывает, в какой доле содержательных постов источника встретилась фраза. Например, 2 из 10 постов — это 20%: фраза пройдёт порог 10%, но не 25%. Это частота, а не оценка правильности.</p>
+      <p>Для большого списка выберите «Все повторяющиеся». После изменения порога снова нажмите «Создать предложения»; старый список сам не пересчитывается.</p>
+    </details>
+    <button type="submit" {% if not sources %}disabled{% endif %}>Создать предложения</button>
   </form>
 </section>
+{% else %}
+<section class="panel tags-workshop" id="assignments">
+  <div class="section-heading">
+    <div>
+      <p class="eyebrow">Отдельный шаг</p>
+      <h2>Подготовить назначения</h2>
+    </div>
+    <details class="help-panel">
+      <summary>Зачем нужны назначения?</summary>
+      <p>Сначала добавьте названия в базу тегов. Здесь программа предлагает, к каким постам прикрепить уже существующие теги. «Подготовить назначения» только создаёт список; посты пока не меняются.</p>
+      <p>Раскройте список каждого источника и проверьте его. «Применить назначения» прикрепляет все допустимые пары этого списка к постам. Отдельные строки выбрать нельзя. После применения список исчезнет, а теги можно увидеть в ленте. Подготовка назначений не меняет ожидающие предложения названий.</p>
+    </details>
+  </div>
+  <form class="analysis-form" method="post" action="/tagging/analyze">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="analysis_target" value="assignments">
+    {{ source_fields() }}
+    <div class="threshold-grid">
+      <label>Уверенность назначения
+        <select name="minimum_confidence">
+          {% for value in confidence_presets %}
+          <option value="{{ value }}" {% if minimum_confidence == value %}selected{% endif %}>{{ (value * 100)|int }}%</option>
+          {% endfor %}
+        </select>
+        <span class="muted">В список попадают пары с оценкой не ниже порога.</span>
+      </label>
+    </div>
+    <details class="help-panel compact-help confidence-help">
+      <summary>Уверенность: пример с 10 постами</summary>
+      <p>В базе уже есть тег «выборы» и ранее отмеченный пример «Выборы президента и закон». Программа сравнивает с ним новые посты. Ниже упрощённые тексты, а не ваши данные:</p>
+      <ol>
+        <li>«Выборы президента» — тег «выборы», 95%.</li>
+        <li>«Выборы в стране» — тег «выборы», 95%.</li>
+        <li>«Результаты выборов» — тег «выборы», 95%.</li>
+        <li>«Выборы парламента» — тег «выборы», 95%.</li>
+        <li>«Президент подписал закон» — тег «выборы», 42,5%.</li>
+        <li>«Президент обсудил закон» — тег «выборы», 42,5%.</li>
+        <li>«Закон президента» — тег «выборы», примерно 56,7%.</li>
+        <li>«Экономика» — совпадения нет, тег не предложен.</li>
+        <li>«Кино» — совпадения нет, тег не предложен.</li>
+        <li>«Погода» — совпадения нет, тег не предложен.</li>
+      </ol>
+      <p>Порог 35% оставит 7 из 10 постов; 65% или 95% — 4 из 10. Совпадение нормализованной фразы даёт 95%, сходство с примером — другие оценки. В списке проценты округляются до целого, но порог сравнивается с точным значением. Числа не являются вероятностью правильности: например, пост о законе может быть ошибочно связан с выборами.</p>
+      <p>После смены порога нажмите «Подготовить назначения»: иначе кнопка применения использует старый сохранённый список. Ни подготовка, ни смена процента сами по себе не прикрепляют теги.</p>
+    </details>
+    <button type="submit" {% if not sources %}disabled{% endif %}>Подготовить назначения</button>
+  </form>
+</section>
+{% endif %}
+
+<datalist id="catalog-tags">
+  {% for tag in all_tags %}<option value="{{ tag.name }}">{% endfor %}
+</datalist>
+
+{% if view in ["suggestions", "rejected"] %}
+<section class="panel" id="suggestions">
+  <h2>{% if view == "rejected" %}Отклонённые кандидаты{% else %}Предложения к базе тегов{% endif %}</h2>
+  {% if view == "suggestions" %}
+  <details class="help-panel compact-help suggestion-name-help">
+    <summary>Как выбрать имя тега?</summary>
+    <p>Поле «Имя в базе тегов» задаёт название темы в общем каталоге. Можно оставить предложенное название или изменить его.</p>
+    <ul>
+      <li>Используйте одно или несколько слов через пробел, например «политика» или «выборы президента». Пишите без #; регистр не влияет на поиск совпадающего имени.</li>
+      <li>Например, для предложения «выборы президента» можно ввести «политика» и нажать рядом «Добавить в базу». Если такой тег уже есть, будет использован он; исходная фраза сохранится как его вариант.</li>
+      <li>Если вы изменили имя в поле, нажимайте именно кнопку рядом. Массовое добавление выбранных использует исходные названия предложений, а не изменённые в отдельных полях.</li>
+      <li>Палитра под списком задаёт общий цвет новым тегам при массовом добавлении. Она не перекрашивает существующие теги и не влияет на отдельную кнопку рядом с именем.</li>
+      <li>Добавление создаёт или выбирает тег в базе, но не назначает его публикациям. Если нужно прикрепить его к постам, откройте отдельную вкладку «Назначения постам».</li>
+      <li>Название «политика» само по себе не учит программу понимать все политические темы. Она ищет сохранённые варианты и другие совпадения; неподходящие предложения можно отклонить.</li>
+    </ul>
+  </details>
+  {% else %}
+  <details class="help-panel compact-help rejected-help">
+    <summary>Что происходит с отклонёнными названиями?</summary>
+    <p>Отклонение скрывает это нормализованное название для того же источника при будущих поисках. Другие источники и сами посты не удаляются. Вернуть отклонённое название из этого списка пока нельзя.</p>
+  </details>
+  {% endif %}
+  {% if needs_reanalysis and view == "suggestions" %}
+  <p class="notice">Алгоритм обновился. Запустите «Создать предложения», чтобы пересчитать безопасный список.</p>
+  {% endif %}
+  {% for suggestion in suggestions %}
+  <article class="suggestion" id="suggestion-{{ suggestion.id }}">
+    <div class="suggestion-summary">
+      {% if view == "suggestions" %}
+      <div class="decision-group" aria-label="Решение для {{ suggestion.name }}">
+        <label class="decision approve-decision">
+          <input type="checkbox" name="approve_ids" value="{{ suggestion.id }}" form="bulk-tag-actions">
+          В базу
+        </label>
+        <label class="decision reject-decision">
+          <input type="checkbox" name="reject_ids" value="{{ suggestion.id }}" form="bulk-tag-actions">
+          Отклонить
+        </label>
+      </div>
+      {% endif %}
+      <strong>{{ suggestion.name }}</strong>
+      <p class="muted">{{ suggestion.source_id }} · {{ suggestion.occurrences }} совпадений · покрытие {{ "%.0f"|format(suggestion.score * 100) }}%</p>
+      <details class="evidence-summary">
+        <summary>Показать примеры</summary>
+        <p class="muted">Ссылка пока открывает ленту источника, а не конкретный пост.</p>
+        {% for evidence in suggestion.evidence %}
+        <a href="/?source={{ evidence[0]|urlencode }}">источник поста {{ evidence[1] }}</a>{% if not loop.last %}, {% endif %}
+        {% else %}
+        <span class="muted">Примеры не сохранены.</span>
+        {% endfor %}
+      </details>
+    </div>
+    {% if view == "suggestions" %}
+    <form class="suggestion-form" method="post" action="/tag-suggestions/{{ suggestion.id }}/approve">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ preserved_sources() }}
+      <label>Имя в базе тегов
+        <input name="name" value="{{ suggestion.name }}" required list="catalog-tags">
+      </label>
+      <button type="submit">Добавить в базу</button>
+    </form>
+    <form method="post" action="/tag-suggestions/{{ suggestion.id }}/reject">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ preserved_sources() }}
+      <button type="submit" class="secondary">Отклонить</button>
+    </form>
+    {% else %}
+    <p class="muted">Это точное имя не появится повторно для этого источника.</p>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="empty">{% if view == "rejected" %}Отклонённых кандидатов пока нет.{% elif needs_reanalysis %}Нажмите «Создать предложения».{% else %}Новых предложений нет для текущего run.{% endif %}</p>
+  {% endfor %}
+  {% if view == "suggestions" and suggestions %}
+  <form id="bulk-tag-actions" class="bulk-tag-actions" method="post" action="/tag-suggestions/bulk-approve">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ preserved_sources() }}
+    <fieldset class="tag-color-field">
+      <legend>Цвет тега</legend>
+      {{ color_palette("color") }}
+    </fieldset>
+    <div class="bulk-buttons">
+      <button type="submit" class="success">Добавить выбранные в базу</button>
+      <button type="submit" class="danger" formaction="/tag-suggestions/bulk-reject">Отклонить выбранные</button>
+    </div>
+  </form>
+  {% endif %}
+</section>
+
+{% elif view == "assignments" %}
+{% for run, previews in run_previews %}
+{% set preview_count = previews | length %}
+{% set preview_posts = previews | map(attribute="message_id") | unique | list | length %}
+{% set preview_tags = previews | map(attribute="tag.id") | unique | list | length %}
+<section class="panel">
+  <details class="help-panel assignment-preview">
+    <summary>Назначения для источника {{ run.source_id }} · пар «тег — публикация»: {{ preview_count }}</summary>
+    <p class="muted">Последний анализ · уверенность назначения ≥ {{ "%.0f"|format(run.minimum_confidence * 100) }}%</p>
+    <p class="assignment-overview">
+      Пар «тег — публикация»: <strong>{{ preview_count }}</strong>.
+      {% if run.source_id in source_post_counts %}
+      Публикаций с предложениями: <strong>{{ preview_posts }} из {{ source_post_counts[run.source_id] }}</strong> в источнике сейчас.
+      {% else %}
+      Публикаций с предложениями: <strong>{{ preview_posts }}</strong>; общее число публикаций источника недоступно.
+      {% endif %}
+      Разных тегов: <strong>{{ preview_tags }}</strong>.
+    </p>
+    <p>Каждая строка — предложение добавить один уже утверждённый тег к указанной публикации. Один пост может встречаться несколько раз. Процент — оценка алгоритма, а не гарантия правильности. Список сохранён при последнем анализе и может не учитывать новые публикации или теги.</p>
+    <p>«Применить назначения» добавит весь список к публикациям, кроме заблокированных пар; отдельные строки выбрать нельзя. Уже существующие назначения не дублируются. Кнопка не добавляет новые названия в базу тегов.</p>
+    {% if previews %}
+    <p>Сравнение ниже относится только к сохранённому списку и не пересчитывает его. Для порогов ниже прежнего нет данных; если источник или теги изменились, результат нового анализа может отличаться. Оценки в строках округлены, пороги сравниваются с точным значением.</p>
+    <table class="confidence-table">
+      <caption>Сколько пар из сохранённого списка проходит порог</caption>
+      <thead><tr><th scope="col">Порог</th><th scope="col">Пар в списке</th></tr></thead>
+      <tbody>
+        {% for threshold in confidence_presets %}
+        <tr>
+          <th scope="row">{{ "%.0f"|format(threshold * 100) }}%</th>
+          {% if threshold < run.minimum_confidence %}
+          <td>нет данных</td>
+          {% else %}
+          <td>{{ previews | selectattr("confidence", "ge", threshold) | list | length }} из {{ preview_count }}</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    <div class="preview-list">
+      {% for item in previews %}
+      <div class="preview-item">
+        <span><strong>{{ item.tag.name }}</strong> · пост {{ item.message_id }}</span>
+        <span class="muted">{{ "%.0f"|format(item.confidence * 100) }}%</span>
+      </div>
+      {% else %}
+      <p class="empty">Утверждённых тегов для этого run пока нет или они ниже порога.</p>
+      {% endfor %}
+    </div>
+    <p class="muted">Применится сохранённый список при пороге {{ "%.0f"|format(run.minimum_confidence * 100) }}%. Изменения настроек выше вступят в силу только после «Подготовить назначения».</p>
+    <form method="post" action="/tagging/runs/{{ run.id }}/apply">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ preserved_sources() }}
+      <button type="submit" {% if not previews %}disabled{% endif %}>Применить назначения</button>
+    </form>
+  </details>
+</section>
+{% else %}
+<section class="panel">
+  <p class="empty">Сохранённого списка назначений нет. Выберите источники и нажмите «Подготовить назначения».</p>
+</section>
+{% endfor %}
+<section class="panel" id="rules">
+  <h2>Буквальные правила</h2>
+  <details class="help-panel compact-help rule-help">
+    <summary>Как работают буквальные правила?</summary>
+    <p>Правило связывает готовый тег с фразой. Например, для тега «политика» можно добавить фразу «выборы»: тег будет показываться у постов с этой фразой во всех источниках, без учёта регистра. Программа не понимает смысл и не подбирает другие слова автоматически.</p>
+    <p>Правило действует сразу, в том числе для последующих импортов. Отключение или удаление правила не удаляет сам тег, посты и независимые ручные или контекстные назначения.</p>
+  </details>
+  <details class="rule-editor"{% if rules_open %} open{% endif %}>
+    <summary>Открыть правила для тегов</summary>
+    <div class="card-grid">
+      {% for tag in all_tags %}
+      <article class="tag-card">
+        <h3>{{ tag.name }}</h3>
+        <form method="post" action="/tags/{{ tag.id }}/rules">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          {{ preserved_sources() }}
+          <label>Фраза для поиска<input name="phrase" required></label>
+          <button type="submit">Добавить правило</button>
+        </form>
+        <ul>
+          {% for rule in rules[tag.id] %}
+          <li>
+            {{ rule.phrase }}
+            <form class="inline-form" method="post" action="/tag-rules/{{ rule.id }}/toggle">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              {{ preserved_sources() }}
+              <button type="submit" name="enabled" value="{% if not rule.enabled %}on{% endif %}">
+                {% if rule.enabled %}Отключить{% else %}Включить{% endif %}
+              </button>
+            </form>
+            <form class="inline-form" method="post" action="/tag-rules/{{ rule.id }}/delete">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              {{ preserved_sources() }}
+              <button type="submit" class="danger">Удалить правило</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+      </article>
+      {% else %}
+      <p class="empty">Сначала добавьте хотя бы один тег в базу.</p>
+      {% endfor %}
+    </div>
+  </details>
+</section>
+{% else %}
+<section class="panel manual-tag-panel">
+  <div class="section-heading">
+    <div>
+      <p class="eyebrow">Ручная работа</p>
+      <h2>Добавить свой тег</h2>
+    </div>
+    <details class="help-panel">
+      <summary>Формат тега</summary>
+      <ul>
+        <li>Введите одно или несколько слов через пробел, без знака #, например «Авигдор Либерман».</li>
+        <li>Регистр не влияет на поиск совпадающего названия. Начните вводить — браузер покажет похожие теги из базы.</li>
+        <li>Если тег уже есть, используется существующая запись; выбранный цвет её не меняет. Новый тег добавляется в словарь, но не назначается постам.</li>
+      </ul>
+    </details>
+  </div>
+  <form class="manual-tag-form" method="post" action="/tags">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Название тега
+      <input name="name" required list="catalog-tags" autocomplete="off" placeholder="Например: израильская политика">
+    </label>
+    <fieldset class="tag-color-field">
+      <legend>Цвет тега</legend>
+      {{ color_palette("color") }}
+    </fieldset>
+    <button type="submit">Добавить в базу</button>
+  </form>
+</section>
+<details class="help-panel compact-help catalog-help">
+  <summary>Как устроена база и что делает удаление?</summary>
+  <p>«Все теги» — общий словарь. «Добавленные мной» показывает теги, вручную прикреплённые хотя бы к одному посту, а не все названия, созданные вручную.</p>
+  <p>«Удалить тег» удаляет его из базы, а также связанные правила и назначения; сами посты остаются.</p>
+</details>
 <section class="card-grid">
   {% for tag in tags %}
-  <article class="tag-card">
+  <article class="tag-card" id="tag-{{ tag.id }}">
     <h2>{{ tag.name }}</h2>
-    <p class="muted">{{ tag.key }}</p>
-    <form method="post" action="/tags/{{ tag.id }}/rules">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label>Буквальная фраза<input name="phrase" required></label>
-      <button type="submit">Добавить правило</button>
-    </form>
-    <ul>
-      {% for rule in rules[tag.id] %}
-      <li>
-        {{ rule.phrase }}
-        <form class="inline-form" method="post" action="/tag-rules/{{ rule.id }}/toggle">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" name="enabled" value="{% if not rule.enabled %}on{% endif %}">
-            {% if rule.enabled %}Отключить{% else %}Включить{% endif %}
-          </button>
-        </form>
-        <form class="inline-form" method="post" action="/tag-rules/{{ rule.id }}/delete">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="danger">Удалить</button>
-        </form>
-      </li>
-      {% endfor %}
-    </ul>
+    <details class="evidence-summary">
+      <summary>Что такое ключ?</summary>
+      <p class="muted">Ключ «{{ tag.key }}» создаётся автоматически для поиска совпадающего тега без учёта регистра. Это не второй тег.</p>
+    </details>
     <form method="post" action="/tags/{{ tag.id }}/delete">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="danger">Удалить тег</button>
     </form>
   </article>
   {% else %}
-  <p class="empty">Тегов пока нет. Создайте первый тег из собственных интересов.</p>
+  <p class="empty">{% if view == "mine" %}У постов пока нет вручную добавленных тегов.{% else %}База тегов пуста. Создайте первый тег вручную или откройте «Предложения тегов».{% endif %}</p>
   {% endfor %}
 </section>
+{% endif %}
 {% endblock %}

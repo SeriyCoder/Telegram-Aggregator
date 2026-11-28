@@ -63,6 +63,37 @@ def test_post_mutation_requires_csrf_and_exact_loopback_origin(
         assert response.status_code in {400, 403}
 
 
+def test_assignment_preparation_requires_auth_csrf_and_valid_target(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    data = {"source_ids": ["1001"], "analysis_target": "assignments"}
+    assert client.get("/tags?view=assignments").status_code == 303
+    assert client.post("/tagging/analyze", data=data).status_code == 303
+    setup = client.get("/setup")
+    token = csrf_token(setup.text)
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    origin = {"Origin": "http://127.0.0.1:8765"}
+
+    assert client.post("/tagging/analyze", data=data, headers=origin).status_code == 403
+    invalid = client.post(
+        "/tagging/analyze",
+        data={**data, "analysis_target": "other", "csrf_token": token},
+        headers=origin,
+    )
+    assert invalid.status_code == 400
+    assert Repository(web_database).list_tagging_runs() == []
+
+
 def test_tampered_session_cookie_cannot_access_content(client: TestClient) -> None:
     setup = client.get("/setup")
     client.post(

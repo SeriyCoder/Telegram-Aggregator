@@ -12,6 +12,11 @@ from telegram_knowledge_base.adapters.storage.lock import AccountLock
 from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
 from telegram_knowledge_base.domain.models import Post, PostQuery, Progress, Source
+from telegram_knowledge_base.domain.tagging import (
+    TagAssignment,
+    TagOrigin,
+    TagSuggestionCandidate,
+)
 
 
 @pytest.fixture
@@ -497,6 +502,127 @@ def test_query_does_not_touch_sync_cursors_or_cooldown(
     assert knowledge_repository.get_cooldown() is None
     with sqlite3.connect(knowledge_repository.database) as connection:
         assert connection.execute("SELECT COUNT(*) FROM sync_state").fetchone() == (0,)
+
+
+def test_context_apply_is_idempotent_and_block_preserves_manual_origin(
+    knowledge_repository: Repository,
+) -> None:
+    tag = knowledge_repository.create_tag("Python", "python", None)
+    first = TagAssignment("1001", 1, tag.id, TagOrigin.CONTEXT, 0.9)
+    second = TagAssignment("1001", 3, tag.id, TagOrigin.CONTEXT, 0.85)
+    run = knowledge_repository.save_tagging_analysis(
+        "1001",
+        "test-engine",
+        0.8,
+        [],
+        [first, second],
+    )
+
+    assert knowledge_repository.apply_tagging_run(run.id) == 2
+    assert knowledge_repository.apply_tagging_run(run.id) == 0
+    knowledge_repository.set_manual_tag("1001", 3, tag.id, True)
+    knowledge_repository.set_context_tag_blocked("1001", 3, tag.id, True)
+
+    page = knowledge_repository.query_posts(PostQuery(tag_keys=("python",)))
+
+    assert [(item.source_id, item.post.message_id) for item in page.items] == [
+        ("1001", 1),
+        ("1001", 3),
+    ]
+    assert page.items[1].manual_tag_ids == frozenset({tag.id})
+
+
+def test_selected_suggestions_are_rejected_atomically(
+    knowledge_repository: Repository,
+) -> None:
+    run = knowledge_repository.save_tagging_analysis(
+        "1001",
+        "test-engine",
+        0.8,
+        [
+            TagSuggestionCandidate(
+                "First topic",
+                "first topic",
+                0.8,
+                5,
+                (("1001", 1),),
+            ),
+            TagSuggestionCandidate(
+                "Second topic",
+                "second topic",
+                0.75,
+                4,
+                (("1001", 2),),
+            ),
+        ],
+        [],
+    )
+    pending = knowledge_repository.list_tag_suggestions("1001", engine_version=None)
+    assert pending
+
+    with pytest.raises(ValueError):
+        knowledge_repository.reject_tag_suggestions([pending[0].id, run.id + 1_000_000])
+    assert {
+        item.status
+        for item in knowledge_repository.list_tag_suggestions(
+            "1001", status=None, engine_version=None
+        )
+    } == {"pending"}
+
+    assert knowledge_repository.reject_tag_suggestions(
+        [item.id for item in pending]
+    ) == len(pending)
+    assert knowledge_repository.list_tag_suggestions("1001") == []
+    assert {
+        item.status
+        for item in knowledge_repository.list_tag_suggestions(
+            "1001", status="rejected", engine_version=None
+        )
+    } == {"rejected"}
+
+
+def test_selected_suggestions_are_approved_atomically_with_one_color(
+    knowledge_repository: Repository,
+) -> None:
+    knowledge_repository.save_tagging_analysis(
+        "1001",
+        "test-engine",
+        0.8,
+        [
+            TagSuggestionCandidate(
+                "First topic",
+                "first topic",
+                0.8,
+                5,
+                (("1001", 1),),
+            ),
+            TagSuggestionCandidate(
+                "Second topic",
+                "second topic",
+                0.75,
+                4,
+                (("1001", 2),),
+            ),
+        ],
+        [],
+    )
+    pending = knowledge_repository.list_tag_suggestions("1001")
+
+    with pytest.raises(ValueError):
+        knowledge_repository.approve_tag_suggestions(
+            [pending[0].id, pending[-1].id + 1_000_000],
+            "#0f766e",
+        )
+    assert knowledge_repository.list_tags() == []
+
+    assert knowledge_repository.approve_tag_suggestions(
+        [item.id for item in pending],
+        "#0f766e",
+    ) == len(pending)
+    assert [tag.color for tag in knowledge_repository.list_tags()] == [
+        "#0f766e",
+        "#0f766e",
+    ]
 
 
 def test_account_lock_excludes_another_process_and_is_released(tmp_path: Path) -> None:

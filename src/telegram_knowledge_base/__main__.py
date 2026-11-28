@@ -6,10 +6,15 @@ from pathlib import Path
 from telegram_knowledge_base.adapters.storage.lock import AccountLock
 from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
 from telegram_knowledge_base.adapters.telegram_export.parser import parse_export
 from telegram_knowledge_base.application.importing import (
     SourceDisabledError,
     import_channel_export,
+)
+from telegram_knowledge_base.application.tagging import (
+    analyze_source_tags,
+    apply_tagging_run,
 )
 from telegram_knowledge_base.config.settings import load_settings
 
@@ -30,6 +35,14 @@ def _parser() -> argparse.ArgumentParser:
     sync.add_argument("source_id")
     load = commands.add_parser("import")
     load.add_argument("path")
+    tagging = commands.add_parser("tagging")
+    tagging_commands = tagging.add_subparsers(dest="tagging_command", required=True)
+    analyze = tagging_commands.add_parser("analyze")
+    analyze.add_argument("source_id")
+    analyze.add_argument("--minimum-confidence", type=float, default=0.65)
+    analyze.add_argument("--minimum-coverage", type=float, default=0.05)
+    apply = tagging_commands.add_parser("apply")
+    apply.add_argument("run_id", type=int)
     commands.add_parser("web")
     commands.add_parser("status")
     return parser
@@ -74,6 +87,22 @@ def main() -> int:
                     arguments.source_id, arguments.source_command == "enable"
                 )
                 print("Source updated.")
+            return 0
+        if arguments.command == "tagging":
+            if arguments.tagging_command == "analyze":
+                tagging_run = analyze_source_tags(
+                    repository,
+                    LocalTaggingEngine(),
+                    arguments.source_id,
+                    arguments.minimum_confidence,
+                    arguments.minimum_coverage,
+                )
+                print(f"Run: {tagging_run.id}")
+                print(f"Suggestions: {tagging_run.suggestions_count}")
+                print(f"Assignments: {tagging_run.assignments_count}")
+            else:
+                applied = apply_tagging_run(repository, arguments.run_id)
+                print(f"Applied: {applied}")
             return 0
         if arguments.command == "import":
             try:

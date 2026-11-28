@@ -8,7 +8,7 @@
 | status | approved |
 | created | 2026-11-25 |
 | approved | 2026-11-27 — пользователь подтвердил все семь рекомендаций |
-| closed | — |
+| closed | 2026-11-28 |
 
 ## Problem
 
@@ -134,6 +134,7 @@ FastAPI/HTML и вызывается только через прикладны�
 | `tag_aliases` | Варианты нормализованного имени и фразы для дедупликации, объединения и substring-подсказок | Новая таблица с ссылкой на `tags` |
 | `tag_suggestions` | Предложенное имя, источник, счёт, оценка, состояние `pending/approved/merged/rejected` и необязательная связь с утверждённым тегом | Новая таблица |
 | `tagging_runs` | Идентификатор ручного анализа, выбранный источник, версия движка, время, настройки порога и агрегированные счётчики | Новая таблица |
+| `tagging_runs.analysis_target` | Различает анализ названий, назначений и совместный анализ; старые запуски сохраняются как совместные | Миграция `0007` |
 | `tag_assignments` | Универсальная связь пост–тег–происхождение; ручное, контекстное или иное назначение хранится независимо; содержит оценку и идентификатор запуска | Новая таблица; данные `manual_post_tags` мигрируют в неё |
 | `tag_review_overrides` | Явный пользовательский запрет повторного контекстного назначения конкретного тега конкретному посту | Новая таблица |
 | `manual_post_tags` | Устаревший отдельный механизм ручного назначения удаляется после переносимой миграции и совместимой проверки данных | Последнее чтение в миграции `0005` |
@@ -179,7 +180,9 @@ FastAPI/HTML и вызывается только через прикладны�
 | Path | Change |
 | --- | --- |
 | `src/telegram_knowledge_base/adapters/storage/migrations/0005_context_tags.sql` | Словарь вариантов, предложения, запуски, универсальные назначения и блокировки; перенос ручных тегов |
-| `src/telegram_knowledge_base/adapters/storage/sqlite.py` | Актуальная версия схемы 5 |
+| `src/telegram_knowledge_base/adapters/storage/migrations/0006_tagging_coverage.sql` | Разделение порогов покрытия предложений и уверенности назначений |
+| `src/telegram_knowledge_base/adapters/storage/migrations/0007_tagging_analysis_target.sql` | Совместимая маркировка раздельных и существующих совместных запусков |
+| `src/telegram_knowledge_base/adapters/storage/sqlite.py` | Регистрация актуальной версии схемы 7 |
 | `src/telegram_knowledge_base/domain/models.py` | Модели варианта, предложения, запуска, происхождения и пользовательского решения |
 | `src/telegram_knowledge_base/domain/tagging.py` | Локальная нормализация, доказуемые критерии предложения, confidence и дедупликация без web/storage зависимостей |
 | `src/telegram_knowledge_base/application/ports.py` | Порты локального анализатора и хранилища контекстных тегов |
@@ -196,46 +199,47 @@ FastAPI/HTML и вызывается только через прикладны�
 | `tests/unit/domain/test_tagging.py` | Нормализация вариантов, confidence, дедупликация, несколько тегов и неопределённый результат |
 | `tests/unit/application/test_tagging.py` | Workflow предложений, пользовательские решения, preview/apply, idempotence и блокировки |
 | `tests/unit/adapters/tagging/test_local_engine.py` | Контекстные различия источников, короткие тексты, повторный запуск и отсутствие сети |
-| `tests/integration/adapters/storage/test_database.py` | Миграция версии 4→5 и сохранение ручных назначений, правил и постов |
+| `tests/integration/adapters/storage/test_database.py` | Миграции версий 4→5 и 6→7; сохранение ручных назначений, предложений и preview |
 | `tests/integration/adapters/storage/test_repository.py` | Единственный каталог, происхождение, merge/alias, assignment idempotence и override |
 | `tests/integration/web/test_app.py` | Authenticated forms анализа, approve/merge/reject, ручной запуск и preview/apply |
 | `tests/integration/web/test_security.py` | Auth gate, CSRF/Origin, redaction, отсутствие сети и локального файла модели |
 | `tests/integration/web/test_layout.py` | Каталог предложений и provenance доступны keyboard/mobile без CDN |
+| `tests/integration/test_entrypoint.py` | Совместный CLI-анализ формирует оба результата и не выводит содержимое |
 | `README.md` | Описание трёх представлений тегов, локального анализа, ручного запуска и ограничений |
 | `doc/spec/telegram-knowledge-base.md` | Требования к контекстным тегам, provenance, порогу и локальной обработке |
 | `.github/copilot-instructions.md` | Краткое состояние расширенного механизма тегов |
 | `doc/backlog.md` | Закрытие FUTURE-04; связанные пункты уточняются без добавления скрытого scope |
-| `doc/work/active/FUTURE-04-memo.md`, `doc/work/active/FUTURE-04-test-plan.md`, `doc/work/STATUS.md` | Артефакты рабочего цикла |
+| `doc/work/archive/phase-1/FUTURE-04-memo.md`, `doc/work/archive/phase-1/FUTURE-04-test-plan.md`, `doc/work/STATUS.md` | Архивированные артефакты рабочего цикла и закрытый статус |
 
 ## Definition of Done
 
-- [ ] Tests written first and seen red
-- [ ] Mandatory privacy and credential safety tests present where applicable
-- [ ] Suite, type check and lint green
-- [ ] Domain Risk hard rules respected
-- [ ] Spec and project brief synced
-- [ ] Deviations recorded
-- [ ] Существующие буквальные правила, ручные теги, поиск и закладка MVP-03
+- [x] Tests written first and seen red
+- [x] Mandatory privacy and credential safety tests present where applicable
+- [x] Suite, type check and lint green
+- [x] Domain Risk hard rules respected
+- [x] Spec and project brief synced
+- [x] Deviations recorded
+- [x] Существующие буквальные правила, ручные теги, поиск и закладка MVP-03
   продолжают работать после миграции
-- [ ] Анализ каждого источника не требует сети и не читает Telegram credentials
-- [ ] Есть один канонический каталог; одинаковый нормализованный тег не создаёт
+- [x] Анализ каждого источника не требует сети и не читает Telegram credentials
+- [x] Есть один канонический каталог; одинаковый нормализованный тег не создаёт
   независимые ручную и автоматическую сущности
-- [ ] Предложение можно принять, переименовать, объединить с существующим тегом
+- [x] Предложение можно принять, переименовать, объединить с существующим тегом
   или отклонить
-- [ ] Пользователь может выбрать существующий тег по substring или создать новый
+- [x] Пользователь может выбрать существующий тег по substring или создать новый
   ручной тег из ленты и страницы каталога
-- [ ] Контекстные назначения сначала доступны в preview; применение требует
+- [x] Контекстные назначения сначала доступны в preview; применение требует
   отдельного подтверждения
-- [ ] Один пост показывает пересечение ручного, буквального и контекстного
+- [x] Один пост показывает пересечение ручного, буквального и контекстного
   происхождения без визуального дубликата тега
-- [ ] Явная ручная блокировка переживает повторный анализ и не влияет на другие
+- [x] Явная ручная блокировка переживает повторный анализ и не влияет на другие
   посты или другие теги
-- [ ] Повторный анализ/применение идемпотентен и не создаёт дублирующие связи
-- [ ] Низкая уверенность не назначается автоматически; пользователь видит
+- [x] Повторный анализ/применение идемпотентен и не создаёт дублирующие связи
+- [x] Низкая уверенность не назначается автоматически; пользователь видит
   безопасную причину и может изменить решение
-- [ ] Calibrated-by-source порог и примеры не меняют глобальный результат
+- [x] Calibrated-by-source порог и примеры не меняют глобальный результат
   поиска по одному `tag_id`
-- [ ] Маршруты предложений и evidence требуют аутентификацию; CLI и ошибки не
+- [x] Маршруты предложений и evidence требуют аутентификацию; CLI и ошибки не
   выводят текст публикаций, фразы, пути базы, secret/session
 
 ## Open Questions
@@ -273,3 +277,29 @@ FastAPI/HTML и вызывается только через прикладны�
 | --- | --- | --- |
 | `/1-memo` | `/2-tests` ограничен критическими контрактами FUTURE-04 и не пытается заранее покрыть весь будущий UI | Пользователь явно попросил минимальный тестовый scope; тот же принцип зафиксирован для проекта как CONTOUR-03 |
 | `/2-tests` | RED-набор состоит из четырёх domain-контрактов, одной проверки миграции и одной UI-проверки | Минимальный набор фиксирует provenance, confidence, block, schema migration и каталог; все прежние 189 тестов остаются зелёными |
+| `/3-implement` | Schema 5 дополнена `tag_assignment_previews` | Preview нужно сохранить между отдельными действиями анализа и apply, иначе повторная классификация могла изменить результат после пользовательского просмотра |
+| `/3-implement` | Старый migration fixture теперь явно собирает schema 4/3 из SQL-файлов | После добавления schema 5 `initialize_database` больше не может служить setup для проверки переноса со schema 4 |
+| `/3-implement` | Добавлены один integration-тест idempotent apply/manual block и один локальный engine-тест после реализации | Они покрывают два узких риска, выявленных при фактическом прохождении pipeline; общий scope тестов не расширен на весь GUI |
+| `/3-implement` | Контекстный движок обновлён с фильтром повторяющихся footer/header и CTA; pending suggestions нового preview заменяют старые | Реальный UI показал, что частотный кандидат подписи канала «Пелливерт подписаться» ошибочно считался тегом; это дефект корня FUTURE-04, а не новый backlog scope |
+| `/3-implement` | Для больших корпусов униграммы с coverage выше 15% не предлагаются как post tags, а русский stopword/generic vocabulary расширен | Реальный UI показал `уже/все/лет` и источник-широкий `Израиль`; такие слова не различают посты внутри канала, хотя могут оставаться полезными в multi-word themes |
+| `/3-implement` | v5 предлагает только повторяющиеся 2–3-word phrases; одиночные слова остаются допустимы для approved tag profiles, aliases и future hashtag origin | Статистический baseline не может семантически интерпретировать unigram, а реальные examples показали `того/кто/его/ещё` как tags |
+| `/3-implement` | Для русского tag text добавлена локальная морфология `pymorphy3` и контекстное правило для `премьера/премьер` перед `министр/правительство/кабинет` | Без dependency inflection variants создавали отдельные suggestions; пакет содержит локальный словарь и не требует runtime network |
+| `/3-implement` | Поле confidence теперь сохраняет значение последнего run и явно называется порогом assignment, а suggestion score обозначен как coverage | Значение 0.65 ранее визуально сбрасывалось hard-coded input и пользователь не видел, что оно не влияет на generation candidate names |
+| `/3-implement` | Schema 6 разделила `minimum_suggestion_coverage` и `minimum_confidence`; coverage фильтрует pending suggestions, confidence — assignment preview | Реальный run подтвердил ожидаемую путаницу: изменение 0.05→0.95 не удаляло phrases, потому что UI предоставлял только assignment threshold |
+| `/3-implement` | Morphology engine v8 использует cached per-token lemmatization и UI показывает явный reanalysis banner после смены engine version | Первый real run занимал около 4.4 с на 748 posts; скрытый список без preview выглядел как потеря tags, а повторные runs повторно морфологически анализировали одни слова |
+| `/3-implement` | Старый engine-test больше не ожидает unigram `рынок` из footer fixture | После user approval v5 tagline candidates ограничены multi-word phrases; meaningful repeated phrase проверяется отдельным fixture `политика безопасности` |
+| `/3-implement` | URL-only и очень короткие URL-caption posts исключаются из tag suggestion/assignment, но не удаляются из базы | Ссылка без самостоятельного текста не является содержательной темой; сохранение исходного поста остаётся неизменным |
+| `/3-implement` | Автоимпорт `#hashtag` и отдельный provenance/цвет вынесены в FUTURE-11 | Это требует отдельной schema migration и видимого user contract, хотя текущий local engine совместим с будущим сигналом |
+| `/3-implement` | Визуальное coverage `0/1/2/3+`, целевой scope auto-assignment и taxonomy clusters вынесены в FUTURE-10 | Эти функции являются отдельным UX/workspace слоем; FUTURE-04 ограничен предложениями, provenance, preview/apply и текущими routes |
+| `/3-implement` | Текущие evidence links фильтруют только source, а не exact post; compact bulk review и явное разделение Create/Merge вынесены в FUTURE-10 | Реальный UI показал неочевидность review; не следует объявлять semantic quality доказанной по structural suite |
+| `/3-implement` | Запрос «запомнить компьютер» и recovery вынесены в FUTURE-07 | Это меняет authentication/session/recovery boundary, требует отдельного memo, red tests и privacy gate; FUTURE-04 не ослабляет вход |
+| `/3-implement` | Вкладка отклонённых кандидатов добавлена к текущему review flow | Пользователь должен видеть persistent negative list; reject продолжает блокировать повторное предложение того же key/source |
+| `/3-implement` | Экран переименован в «База тегов», automatic flow отделён от «Добавить свой тег», sources можно выбирать группой, thresholds стали compact presets | Реальный UI смешивал taxonomy/workshop/manual creation; изменение остаётся presentation/application workflow вокруг текущего preview, без AI и новой модели |
+| `/3-implement` | Manual tag input использует datalist существующего каталога и help по case/space/`#`; canonical key остаётся lowercase/case-insensitive | Это уменьшает duplicate display names, сохраняя readable name, введённый пользователем |
+| `/3-implement` | Review сохраняет source/threshold state после approve/reject, показывает только latest run per source, имеет atomic bulk approve/reject и 18-color palette | Реальный workflow показал потерю checkbox/порогов, redirect к верху и clutter старых run panels; исправления остаются внутри текущего review UX |
+| `/3-implement` | Review дополнен закрытой справкой и статистикой сохранённого preview: пары, разные публикации, текущее количество постов источника и число пар для доступных порогов | Пользователь не различал каталог и назначения. Значения ниже порога старого анализа не восстанавливаются; счётчик источника актуален на момент просмотра, а не обязательно на момент анализа. Алгоритм и действия не изменены |
+| `/3-implement` | По запросу пользователя каталог/предложения отделены от вкладки «Назначения постам»; порог уверенности, preview/apply и буквальные правила перенесены туда, а для механизмов добавлены закрытые пояснения | Названия в словаре и прикрепление готовых тегов к постам — разные задачи. Поиск названий не вычисляет и не скрывает сохранённый preview, подготовка назначений сохраняет ожидающие предложения. Алгоритм оценки не менялся |
+| `/3-implement` | Тесты существующего preview перенесены на новую вкладку; проверка выбранных порогов заменена точным чтением selected option и дополнена реальным повторяющимся кандидатом | Старый тест искал `value="0.95"` по всей странице и ошибочно принимал option порога назначения за option покрытия; отдельная проверка API-порога 0.95 сохранена |
+| `/3-implement` | Schema 7 добавляет тип запуска `suggestions/assignments/combined`; предыдущие запуски остаются `combined`, CLI сохраняет прежний совместный анализ | Без явного типа нельзя отличить пустой preview назначений от запуска только для названий и одновременно сохранить старые preview после поиска. Проверки старых миграций обновлены с версии 6 на 7; добавлена проверка сохранности данных 6→7 |
+| `/3-implement` | Миграции 0006/0007, обновление регистрации схемы и CLI regression-test добавлены после первоначального списка файлов | Раздельные пороги и типы запусков потребовали двух последовательных schema changes; дополнительная проверка гарантирует обратную совместимость CLI |
+| `/4-close` | Повторный gate прошёл: полный pytest, mypy и обе проверки Ruff; план тестов дополнен результатами закрытия | Подтверждает актуальное состояние перед архивацией; 223 теста прошли, предупреждение Starlette/httpx существующее и не блокирует |

@@ -47,12 +47,14 @@ Specification: [doc/spec/telegram-knowledge-base.md](spec/telegram-knowledge-bas
 - [ ] FUTURE-03 Импортировать комментарии из связанной группы обсуждения:
   отдельная модель сообщения, автор/ID участника, связь с исходным постом,
   фильтры по людям и отдельные правила хранения персональных данных
-- [ ] FUTURE-04 Локальная контекстная автоклассификация тегов отдельно для
+- [x] FUTURE-04 Локальная контекстная автоклассификация тегов отдельно для
   каждого источника: сначала анализ сохранённых публикаций и предложение общей
   смысловой базы тегов/вариантов, затем ручное подтверждение и кнопка
   автоматического применения; теги можно создавать, редактировать, заменять,
   добавлять к уже отсортированным сообщениям и выбирать из списка/substring
   подсказок. Движок выполняется только локально, текст наружу не отправляется
+  (закрыт 2026-11-28: каталог предложений отделён от анализа и применения
+  назначений; схема 7 сохраняет тип workflow запуска)
 - [ ] FUTURE-05 Закрепление публикаций и расширение избранного: до настроенного
   лимита pin на каждый источник (лимит хранится в setup/config, не hard-coded);
   pin может быть бессрочным или с expiration; фильтр по закладкам имеет три
@@ -63,3 +65,45 @@ Specification: [doc/spec/telegram-knowledge-base.md](spec/telegram-knowledge-bas
   отмена, защита от параллельных задач и сохранение результата; реализация
   обсуждается и кодируется только отдельным утверждённым пунктом после
   FUTURE-04
+- [ ] FUTURE-07 Удобный вход на доверенном компьютере и безопасное
+  восстановление доступа без перезаписи базы: режим «запомнить этот браузер»
+  с ограниченным сроком, отзывом и хранением только hash opaque session token;
+  пользователь не вводит и не хранит пароль в launcher/source. Отдельный
+  double-click local reset позволяет заменить password verifier и завершить все
+  прежние web-сессии, сохраняя `posts`, теги, закладки и правила. Content routes
+  остаются защищёнными; постоянный безусловный bypass не допускается
+- [ ] FUTURE-08 Provider-neutral ручной и API round-trip для semantic tags:
+  первая фаза без API — локально сформировать пакет до 1000 новых/выбранных
+  постов, существующий каталог и пустые поля AI response, разбить его на
+  безопасные batches и выдать готовый prompt. Пользователь вручную загружает
+  packet в ChatGPT/Gemini/local model, сохраняет structured response и
+  импортирует обратно; importer валидирует schema/run/post IDs, создаёт только
+  `tag_suggestions`/merge proposals и показывает preview/apply. Поддерживаются
+  два режима: taxonomy-only по каталогу и assignment по сообщениям. Вторая фаза
+  добавляет embeddings/clustering и local/BYO API за тем же port и тем же JSON
+  contract, off по умолчанию. AI не получает SQLite/write access; normalized
+  request metadata/response сохраняются как run/provenance
+- [ ] FUTURE-09 Управляемый AI-сервис для обычного пользователя: отдельный
+  account/login, prepaid credits или subscription, provider keys и token
+  accounting на server side. Local app не просит пользователя создавать API key:
+  кнопка «Подключить Smart Tags» показывает consent, scope, estimated cost и
+  отправляет только выбранные минимальные фрагменты в opt-in relay. Текст не
+  сохраняется relay после обработки по принятой retention policy; результат
+  возвращается как structured proposal и применяется только локально. Public
+  backend, billing, abuse/rate limits и privacy terms обсуждаются отдельным
+  архитектурным решением; это не часть localhost MVP
+- [ ] FUTURE-10 Workspace покрытия и каталогизации тегов: в ленте показывать
+  фильтры `0/1/2/3+` эффективных тегов и доступную без reliance on color
+  маркировку sparse coverage. Auto-assignment по умолчанию выбирает только
+  публикации без тегов; пользователь может сменить scope на `< 2`, `< 3` или
+  `re-evaluate all`. Каталог тегов получает search, clusters/facets, aliases,
+  definition, examples и review состояния; AI/ручной import сначала предлагает
+  структуру каталога, а assignment выполняется отдельным вторичным шагом.
+  Review suggestion открывает прямой список exact evidence posts с highlight,
+  checkbox корректности и bulk approve/reject. UI явно разделяет `Create tag`
+  и `Merge into existing`; поле merge скрыто, пока не выбрано объединение
+- [ ] FUTURE-11 Явные hashtags из текста поста как доверенный local signal:
+  автоматически создать/найти canonical tag в каталоге, назначить его посту
+  только один раз с отдельным provenance `hashtag` и цветом в ленте, нормализовать
+  Unicode/регистр и позволить удалить или заблокировать конкретное назначение.
+  Link-only post остаётся в базе, но исключается из topic suggestion/assignment

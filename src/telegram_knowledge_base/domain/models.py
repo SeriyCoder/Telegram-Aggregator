@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
+from telegram_knowledge_base.domain.tagging import EffectiveTag
+
 
 @dataclass(frozen=True, slots=True)
 class Source:
@@ -71,6 +73,44 @@ class TagRule:
 
 
 @dataclass(frozen=True, slots=True)
+class TagSuggestion:
+    id: int
+    source_id: str
+    name: str
+    key: str
+    score: float
+    occurrences: int
+    evidence: tuple[tuple[str, int], ...]
+    status: Literal["pending", "approved", "merged", "rejected"]
+    tag_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TaggingRun:
+    id: int
+    source_id: str
+    engine_version: str
+    minimum_confidence: float
+    minimum_suggestion_coverage: float
+    suggestions_count: int
+    assignments_count: int
+    status: Literal["preview", "applied"]
+    created_at: str
+    applied_at: str | None = None
+    analysis_target: Literal["combined", "suggestions", "assignments"] = "combined"
+
+
+@dataclass(frozen=True, slots=True)
+class TagPreview:
+    run_id: int
+    source_id: str
+    message_id: int
+    tag: Tag
+    confidence: float
+    applied: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class FilterRule:
     id: int
     kind: Literal["include", "exclude"]
@@ -98,6 +138,7 @@ class PostRecord:
     tags: tuple[Tag, ...] = ()
     manual_tag_ids: frozenset[int] = frozenset()
     bookmarked: bool = False
+    tag_origins: tuple[EffectiveTag, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

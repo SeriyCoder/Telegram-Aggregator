@@ -35,6 +35,9 @@
   <button type="submit">Применить</button>
   <a class="button secondary" href="/">Очистить</a>
 </form>
+<datalist id="tag-options">
+  {% for tag in tags %}<option value="{{ tag.name }}">{% endfor %}
+</datalist>
 
 <section class="feed" aria-label="Публикации">
   {% for record in page.items %}
@@ -55,17 +58,32 @@
     <footer>
       <div class="tag-list">
         {% for tag in record.tags %}
-        <a href="/?tags={{ tag.key }}" class="tag-chip">{{ tag.name }}</a>
+        <span class="tag-chip-group">
+          <a href="/?tags={{ tag.key }}" class="tag-chip">{{ tag.name }}</a>
+          {% for effective in record.tag_origins if effective.tag_id == tag.id %}
+          <details class="provenance">
+            <summary>Причины</summary>
+            <span class="muted">
+              {% for origin in effective.origins %}{{ origin.value }}{% if not loop.last %}, {% endif %}{% endfor %}
+              {% if effective.confidence is not none %} · {{ "%.0f"|format(effective.confidence * 100) }}%{% endif %}
+            </span>
+            {% if "context" in effective.origins %}
+            <form class="inline-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/tags/{{ tag.id }}/block">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="secondary">Заблокировать автотег</button>
+            </form>
+            {% endif %}
+          </details>
+          {% endfor %}
+        </span>
         {% else %}
         <span class="muted">Без тега</span>
         {% endfor %}
       </div>
       <form class="inline-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/tag">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <select name="tag_id" aria-label="Тег для публикации">
-          {% for tag in tags %}<option value="{{ tag.id }}">{{ tag.name }}</option>{% endfor %}
-        </select>
-        <button type="submit" name="present" value="on" {% if not tags %}disabled{% endif %}>Добавить тег</button>
+        <input name="tag_name" list="tag-options" aria-label="Тег для публикации" placeholder="Выбрать или создать тег" required>
+        <button type="submit" name="present" value="on">Добавить тег</button>
       </form>
     </footer>
   </article>

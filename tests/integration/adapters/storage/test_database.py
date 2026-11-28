@@ -148,7 +148,7 @@ def test_version_two_database_backfills_search_and_knowledge_schema(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         tables = {
             row[0]
             for row in connection.execute(
@@ -159,7 +159,7 @@ def test_version_two_database_backfills_search_and_knowledge_schema(
             "tags",
             "tag_rules",
             "filter_rules",
-            "manual_post_tags",
+            "tag_assignments",
             "bookmarks",
             "posts_fts",
         } <= tables
@@ -244,8 +244,24 @@ def test_version_three_database_adds_web_auth_without_losing_knowledge(
     from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
 
     database = tmp_path / "knowledge.sqlite3"
-    initialize_database(database)
+    migrations = (
+        Path(__file__).resolve().parents[4]
+        / "src"
+        / "telegram_knowledge_base"
+        / "adapters"
+        / "storage"
+        / "migrations"
+    )
     with sqlite3.connect(database) as connection:
+        for filename in (
+            "0001_initial.sql",
+            "0002_sync.sql",
+            "0003_knowledge.sql",
+        ):
+            connection.executescript(
+                (migrations / filename).read_text(encoding="utf-8")
+            )
+        connection.execute("PRAGMA user_version = 3")
         connection.execute(
             "INSERT INTO sources (id, telegram_id, title) VALUES (1, '123', 'Local')"
         )
@@ -258,7 +274,7 @@ def test_version_three_database_adds_web_auth_without_losing_knowledge(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (7,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -278,8 +294,25 @@ def test_version_four_database_migrates_manual_tags_to_context_schema(
     from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
 
     database = tmp_path / "knowledge.sqlite3"
-    initialize_database(database)
+    migrations = (
+        Path(__file__).resolve().parents[4]
+        / "src"
+        / "telegram_knowledge_base"
+        / "adapters"
+        / "storage"
+        / "migrations"
+    )
     with sqlite3.connect(database) as connection:
+        for filename in (
+            "0001_initial.sql",
+            "0002_sync.sql",
+            "0003_knowledge.sql",
+            "0004_web_auth.sql",
+        ):
+            connection.executescript(
+                (migrations / filename).read_text(encoding="utf-8")
+            )
+        connection.execute("PRAGMA user_version = 4")
         connection.execute(
             "INSERT INTO sources (id, telegram_id, title) VALUES (1, '123', 'Local')"
         )
@@ -298,7 +331,7 @@ def test_version_four_database_migrates_manual_tags_to_context_schema(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (5,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (7,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -316,3 +349,66 @@ def test_version_four_database_migrates_manual_tags_to_context_schema(
         assert connection.execute(
             "SELECT source_id, message_id, tag_id, origin FROM tag_assignments"
         ).fetchall() == [(1, 1, 1, "manual")]
+
+
+def test_version_six_preserves_suggestions_and_assignment_preview(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+
+    database = tmp_path / "knowledge.sqlite3"
+    migrations = (
+        Path(__file__).resolve().parents[4]
+        / "src"
+        / "telegram_knowledge_base"
+        / "adapters"
+        / "storage"
+        / "migrations"
+    )
+    with sqlite3.connect(database) as connection:
+        for number in range(1, 7):
+            migration = next(migrations.glob(f"{number:04d}_*.sql"))
+            connection.executescript(migration.read_text(encoding="utf-8"))
+        connection.execute("PRAGMA user_version = 6")
+        connection.execute(
+            "INSERT INTO sources (id, telegram_id, title) VALUES (1, '123', 'Local')"
+        )
+        connection.execute(
+            "INSERT INTO posts (source_id, message_id, text, published_at) "
+            "VALUES (1, 1, 'preserved post', '2026-01-01T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO tags (id, name, key) VALUES (1, 'Python', 'python')"
+        )
+        connection.execute(
+            "INSERT INTO tagging_runs "
+            "(id, source_id, engine_version, minimum_confidence, "
+            "minimum_suggestion_coverage, suggestions_count, assignments_count, "
+            "created_at) VALUES (1, 1, 'old-engine', 0.65, 0.05, 1, 1, "
+            "'2026-01-01T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO tag_suggestions "
+            "(source_id, run_id, name, key, score, occurrences, created_at) "
+            "VALUES (1, 1, 'Python data', 'python data', 0.5, 2, "
+            "'2026-01-01T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO tag_assignment_previews "
+            "(run_id, source_id, message_id, tag_id, confidence) "
+            "VALUES (1, 1, 1, 1, 0.95)"
+        )
+
+    initialize_database(database)
+
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (7,)
+        assert connection.execute(
+            "SELECT analysis_target FROM tagging_runs WHERE id = 1"
+        ).fetchone() == ("combined",)
+    repository = Repository(database)
+    assert repository.list_tag_suggestions("123", engine_version=None)[0].key == (
+        "python data"
+    )
+    assert [preview.message_id for preview in repository.list_tag_previews(1)] == [1]

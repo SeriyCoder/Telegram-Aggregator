@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -21,7 +22,18 @@ from telegram_knowledge_base.domain.models import (
     Progress,
     Source,
     Tag,
+    TaggingRun,
+    TagPreview,
     TagRule,
+    TagSuggestion,
+)
+from telegram_knowledge_base.domain.tagging import (
+    TagAssignment,
+    TaggingPost,
+    TagOrigin,
+    TagProfile,
+    TagSuggestionCandidate,
+    merge_effective_tags,
 )
 
 
@@ -178,23 +190,38 @@ class Repository:
     def create_tag(self, name: str, key: str, color: str | None) -> Tag:
         try:
             with self._connection() as connection, connection:
+                now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                 cursor = connection.execute(
-                    "INSERT INTO tags (name, key, color) VALUES (?, ?, ?)",
-                    (name, key, color),
+                    "INSERT INTO tags (name, key, color, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (name, key, color, now),
                 )
-                return Tag(self._insert_id(cursor), name, key, color)
+                tag_id = self._insert_id(cursor)
+                self._insert_tag_alias(connection, tag_id, name, key)
+                return Tag(tag_id, name, key, color)
         except sqlite3.IntegrityError:
             raise ValueError("The tag key already exists.") from None
 
     def update_tag(self, tag_id: int, name: str, key: str, color: str | None) -> Tag:
         try:
             with self._connection() as connection, connection:
+                previous = connection.execute(
+                    "SELECT name, key FROM tags WHERE id = ?", (tag_id,)
+                ).fetchone()
+                if previous is None:
+                    raise ValueError("The selected tag does not exist.")
+                self._insert_tag_alias(
+                    connection, tag_id, str(previous[0]), str(previous[1])
+                )
+                now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                 cursor = connection.execute(
-                    "UPDATE tags SET name = ?, key = ?, color = ? WHERE id = ?",
-                    (name, key, color, tag_id),
+                    "UPDATE tags SET name = ?, key = ?, color = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (name, key, color, now, tag_id),
                 )
                 if cursor.rowcount != 1:
                     raise ValueError("The selected tag does not exist.")
+                self._insert_tag_alias(connection, tag_id, name, key)
                 return Tag(tag_id, name, key, color)
         except sqlite3.IntegrityError:
             raise ValueError("The tag key already exists.") from None
@@ -209,6 +236,29 @@ class Repository:
         with self._connection() as connection:
             rows = connection.execute(
                 "SELECT id, name, key, color FROM tags ORDER BY key, id"
+            ).fetchall()
+        return [Tag(row[0], row[1], row[2], row[3]) for row in rows]
+
+    def find_tag_by_key(self, key: str) -> Tag | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT tags.id, tags.name, tags.key, tags.color "
+                "FROM tags LEFT JOIN tag_aliases ON tag_aliases.tag_id = tags.id "
+                "WHERE tags.key = ? OR tag_aliases.key = ? "
+                "ORDER BY CASE WHEN tags.key = ? THEN 0 ELSE 1 END, tags.id "
+                "LIMIT 1",
+                (key, key, key),
+            ).fetchone()
+        return None if row is None else Tag(row[0], row[1], row[2], row[3])
+
+    def list_manual_tags(self) -> list[Tag]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT tags.id, tags.name, tags.key, tags.color "
+                "FROM tags JOIN tag_assignments "
+                "ON tag_assignments.tag_id = tags.id "
+                "WHERE tag_assignments.origin = 'manual' "
+                "ORDER BY tags.key, tags.id"
             ).fetchall()
         return [Tag(row[0], row[1], row[2], row[3]) for row in rows]
 
@@ -317,15 +367,18 @@ class Repository:
             if not self._tag_exists(connection, tag_id):
                 raise ValueError("The selected tag does not exist.")
             if present:
+                now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                 connection.execute(
-                    "INSERT OR IGNORE INTO manual_post_tags "
-                    "(source_id, message_id, tag_id) VALUES (?, ?, ?)",
-                    (post_id, message_id, tag_id),
+                    "INSERT OR IGNORE INTO tag_assignments "
+                    "(source_id, message_id, tag_id, origin, created_at) "
+                    "VALUES (?, ?, ?, 'manual', ?)",
+                    (post_id, message_id, tag_id, now),
                 )
             else:
                 connection.execute(
-                    "DELETE FROM manual_post_tags "
-                    "WHERE source_id = ? AND message_id = ? AND tag_id = ?",
+                    "DELETE FROM tag_assignments "
+                    "WHERE source_id = ? AND message_id = ? AND tag_id = ? "
+                    "AND origin = 'manual'",
                     (post_id, message_id, tag_id),
                 )
 
@@ -390,16 +443,46 @@ class Repository:
             filter_rows = connection.execute(
                 "SELECT kind, phrase FROM filter_rules WHERE enabled = 1"
             ).fetchall()
-            manual_rows = connection.execute(
-                "SELECT source_id, message_id, tag_id FROM manual_post_tags"
+            assignment_rows = connection.execute(
+                "SELECT source_id, message_id, tag_id, origin, confidence "
+                "FROM tag_assignments"
+            ).fetchall()
+            blocked_rows = connection.execute(
+                "SELECT source_id, message_id, tag_id FROM tag_review_overrides "
+                "WHERE blocked = 1"
             ).fetchall()
         tags = {row[0]: Tag(row[0], row[1], row[2], row[3]) for row in tag_rows}
         automatic_rules: dict[int, list[str]] = {}
         for tag_id, phrase in rule_rows:
             automatic_rules.setdefault(tag_id, []).append(phrase.casefold())
-        manual_tags: dict[tuple[int, int], set[int]] = {}
-        for source_db_id, message_id, tag_id in manual_rows:
-            manual_tags.setdefault((source_db_id, message_id), set()).add(tag_id)
+        stored_assignments: dict[tuple[int, int], list[TagAssignment]] = {}
+        blocked = {
+            (int(source_db_id), int(message_id), int(tag_id))
+            for source_db_id, message_id, tag_id in blocked_rows
+        }
+        for source_db_id, message_id, tag_id, origin, confidence in assignment_rows:
+            source_key = int(source_db_id)
+            post_key = int(message_id)
+            tag_key = int(tag_id)
+            if (
+                origin == TagOrigin.CONTEXT.value
+                and (
+                    source_key,
+                    post_key,
+                    tag_key,
+                )
+                in blocked
+            ):
+                continue
+            stored_assignments.setdefault((source_key, post_key), []).append(
+                TagAssignment(
+                    str(source_db_id),
+                    post_key,
+                    tag_key,
+                    TagOrigin(origin),
+                    float(confidence) if confidence is not None else None,
+                )
+            )
         include_phrases = [
             phrase.casefold() for kind, phrase in filter_rows if kind == "include"
         ]
@@ -423,8 +506,23 @@ class Repository:
                 for tag_id, phrases in automatic_rules.items()
                 if any(phrase in folded_text for phrase in phrases)
             }
-            manual_ids = manual_tags.get((source_db_id, message_id), set())
-            matched_ids = automatic_ids | manual_ids
+            assignments = list(stored_assignments.get((source_db_id, message_id), ()))
+            assignments.extend(
+                TagAssignment(
+                    telegram_id,
+                    message_id,
+                    tag_id,
+                    TagOrigin.RULE,
+                )
+                for tag_id in automatic_ids
+            )
+            effective_tags = merge_effective_tags(assignments)
+            matched_ids = {tag.tag_id for tag in effective_tags}
+            manual_ids = {
+                assignment.tag_id
+                for assignment in assignments
+                if assignment.origin is TagOrigin.MANUAL
+            }
             record_tags = tuple(tags[tag_id] for tag_id in sorted(matched_ids))
             if query.tag_keys and not any(
                 tag.key in query.tag_keys for tag in record_tags
@@ -440,6 +538,7 @@ class Repository:
                     record_tags,
                     frozenset(manual_ids),
                     bool(marked),
+                    effective_tags,
                 )
             )
         records.sort(key=lambda record: (record.source_id, record.post.message_id))
@@ -450,6 +549,537 @@ class Repository:
             records[offset:end],
             encode_cursor(end) if end < len(records) else None,
         )
+
+    def list_tagging_posts(self, source_id: str) -> list[TaggingPost]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT sources.telegram_id, posts.message_id, posts.text "
+                "FROM posts JOIN sources ON sources.id = posts.source_id "
+                "WHERE sources.telegram_id = ? "
+                "ORDER BY posts.published_at, posts.message_id",
+                (source_id,),
+            ).fetchall()
+        if not rows:
+            raise ValueError("The selected source has no stored posts.")
+        return [TaggingPost(str(row[0]), int(row[1]), row[2]) for row in rows]
+
+    def list_tag_profiles(self, source_id: str) -> list[TagProfile]:
+        with self._connection() as connection:
+            source = connection.execute(
+                "SELECT id FROM sources WHERE telegram_id = ?", (source_id,)
+            ).fetchone()
+            if source is None:
+                raise ValueError("The selected source does not exist.")
+            source_db_id = int(source[0])
+            tags = connection.execute(
+                "SELECT id, name FROM tags WHERE hidden = 0 ORDER BY key, id"
+            ).fetchall()
+            aliases = connection.execute(
+                "SELECT tag_id, name FROM tag_aliases ORDER BY tag_id, id"
+            ).fetchall()
+            phrases = connection.execute(
+                "SELECT tag_id, phrase FROM tag_rules "
+                "WHERE enabled = 1 ORDER BY tag_id, id"
+            ).fetchall()
+            examples = connection.execute(
+                "SELECT assignments.tag_id, posts.text "
+                "FROM tag_assignments AS assignments "
+                "JOIN posts ON posts.source_id = assignments.source_id "
+                "AND posts.message_id = assignments.message_id "
+                "WHERE assignments.source_id = ? "
+                "ORDER BY assignments.tag_id, assignments.created_at",
+                (source_db_id,),
+            ).fetchall()
+        tag_aliases: dict[int, list[str]] = {}
+        for tag_id, name in aliases:
+            tag_aliases.setdefault(int(tag_id), []).append(str(name))
+        tag_phrases: dict[int, list[str]] = {}
+        for tag_id, phrase in phrases:
+            tag_phrases.setdefault(int(tag_id), []).append(str(phrase))
+        tag_examples: dict[int, list[str]] = {}
+        for tag_id, text in examples:
+            tag_examples.setdefault(int(tag_id), []).append(str(text))
+        return [
+            TagProfile(
+                int(tag_id),
+                str(name),
+                tuple(tag_aliases.get(int(tag_id), (str(name),))),
+                tuple(tag_phrases.get(int(tag_id), ())),
+                tuple(tag_examples.get(int(tag_id), ())),
+            )
+            for tag_id, name in tags
+        ]
+
+    def list_tag_blocks(self, source_id: str) -> frozenset[tuple[str, int, int]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT overrides.message_id, overrides.tag_id "
+                "FROM tag_review_overrides AS overrides "
+                "JOIN sources ON sources.id = overrides.source_id "
+                "WHERE sources.telegram_id = ? AND overrides.blocked = 1",
+                (source_id,),
+            ).fetchall()
+        return frozenset((source_id, int(row[0]), int(row[1])) for row in rows)
+
+    def save_tagging_analysis(
+        self,
+        source_id: str,
+        engine_version: str,
+        minimum_confidence: float,
+        suggestions: list[TagSuggestionCandidate] | None,
+        assignments: list[TagAssignment] | None,
+        minimum_suggestion_coverage: float = 0.05,
+    ) -> TaggingRun:
+        if suggestions is None and assignments is None:
+            raise ValueError("Select at least one tagging analysis.")
+        if suggestions is None:
+            analysis_target: Literal["combined", "suggestions", "assignments"] = (
+                "assignments"
+            )
+        elif assignments is None:
+            analysis_target = "suggestions"
+        else:
+            analysis_target = "combined"
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        suggestion_count = len(suggestions) if suggestions is not None else 0
+        assignment_count = len(assignments) if assignments is not None else 0
+        with self._connection() as connection, connection:
+            source = connection.execute(
+                "SELECT id FROM sources WHERE telegram_id = ?", (source_id,)
+            ).fetchone()
+            if source is None:
+                raise ValueError("The selected source does not exist.")
+            source_db_id = int(source[0])
+            cursor = connection.execute(
+                "INSERT INTO tagging_runs "
+                "(source_id, engine_version, minimum_confidence, "
+                "minimum_suggestion_coverage, "
+                "suggestions_count, assignments_count, analysis_target, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    source_db_id,
+                    engine_version,
+                    minimum_confidence,
+                    minimum_suggestion_coverage,
+                    suggestion_count,
+                    assignment_count,
+                    analysis_target,
+                    now,
+                ),
+            )
+            run_id = self._insert_id(cursor)
+            if suggestions is not None:
+                candidate_keys = {suggestion.key for suggestion in suggestions}
+                if candidate_keys:
+                    placeholders = ", ".join("?" for _ in candidate_keys)
+                    connection.execute(
+                        "DELETE FROM tag_suggestions "
+                        "WHERE source_id = ? AND status = 'pending' "
+                        f"AND key NOT IN ({placeholders})",
+                        (source_db_id, *sorted(candidate_keys)),
+                    )
+                else:
+                    connection.execute(
+                        "DELETE FROM tag_suggestions "
+                        "WHERE source_id = ? AND status = 'pending'",
+                        (source_db_id,),
+                    )
+                for suggestion in suggestions:
+                    connection.execute(
+                        "INSERT INTO tag_suggestions "
+                        "(source_id, run_id, name, key, score, occurrences, "
+                        "evidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT (source_id, key) DO UPDATE SET "
+                        "run_id = excluded.run_id, score = excluded.score, "
+                        "occurrences = excluded.occurrences, "
+                        "evidence = excluded.evidence "
+                        "WHERE tag_suggestions.status = 'pending'",
+                        (
+                            source_db_id,
+                            run_id,
+                            suggestion.name,
+                            suggestion.key,
+                            suggestion.score,
+                            suggestion.occurrences,
+                            json.dumps(suggestion.evidence, ensure_ascii=False),
+                            now,
+                        ),
+                    )
+            if assignments is not None:
+                for assignment in assignments:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO tag_assignment_previews "
+                        "(run_id, source_id, message_id, tag_id, confidence) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (
+                            run_id,
+                            source_db_id,
+                            assignment.message_id,
+                            assignment.tag_id,
+                            assignment.confidence,
+                        ),
+                    )
+        return TaggingRun(
+            run_id,
+            source_id,
+            engine_version,
+            minimum_confidence,
+            minimum_suggestion_coverage,
+            suggestion_count,
+            assignment_count,
+            "preview",
+            now,
+            analysis_target=analysis_target,
+        )
+
+    def list_tag_suggestions(
+        self,
+        source_id: str | None = None,
+        status: str | None = "pending",
+        engine_version: str | None = None,
+    ) -> list[TagSuggestion]:
+        if status is not None and status not in {
+            "pending",
+            "approved",
+            "merged",
+            "rejected",
+        }:
+            raise ValueError("The suggestion status is invalid.")
+        conditions: list[str] = []
+        parameters: list[object] = []
+        if source_id is not None:
+            conditions.append("sources.telegram_id = ?")
+            parameters.append(source_id)
+        if status is not None:
+            conditions.append("tag_suggestions.status = ?")
+            parameters.append(status)
+        if engine_version is not None:
+            conditions.append("tagging_runs.engine_version = ?")
+            parameters.append(engine_version)
+        where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT tag_suggestions.id, sources.telegram_id, "
+                "tag_suggestions.name, tag_suggestions.key, tag_suggestions.score, "
+                "tag_suggestions.occurrences, tag_suggestions.evidence, "
+                "tag_suggestions.status, tag_suggestions.tag_id "
+                "FROM tag_suggestions JOIN sources "
+                "ON sources.id = tag_suggestions.source_id"
+                " LEFT JOIN tagging_runs ON tagging_runs.id = tag_suggestions.run_id"
+                f"{where} ORDER BY tag_suggestions.score DESC, tag_suggestions.id",
+                parameters,
+            ).fetchall()
+        return [
+            TagSuggestion(
+                int(row[0]),
+                str(row[1]),
+                str(row[2]),
+                str(row[3]),
+                float(row[4]),
+                int(row[5]),
+                self._decode_evidence(row[6]),
+                cast(Literal["pending", "approved", "merged", "rejected"], row[7]),
+                int(row[8]) if row[8] is not None else None,
+            )
+            for row in rows
+        ]
+
+    def list_tagging_runs(self, source_id: str | None = None) -> list[TaggingRun]:
+        parameters: tuple[object, ...] = ()
+        where = ""
+        if source_id is not None:
+            where = " WHERE sources.telegram_id = ?"
+            parameters = (source_id,)
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT tagging_runs.id, sources.telegram_id, "
+                "tagging_runs.engine_version, tagging_runs.minimum_confidence, "
+                "tagging_runs.minimum_suggestion_coverage, "
+                "tagging_runs.suggestions_count, tagging_runs.assignments_count, "
+                "tagging_runs.status, tagging_runs.created_at, "
+                "tagging_runs.applied_at, tagging_runs.analysis_target "
+                "FROM tagging_runs JOIN sources ON sources.id = tagging_runs.source_id"
+                f"{where} ORDER BY tagging_runs.created_at DESC, tagging_runs.id DESC",
+                parameters,
+            ).fetchall()
+        return [
+            TaggingRun(
+                int(row[0]),
+                str(row[1]),
+                str(row[2]),
+                float(row[3]),
+                float(row[4]),
+                int(row[5]),
+                int(row[6]),
+                cast(Literal["preview", "applied"], row[7]),
+                str(row[8]),
+                str(row[9]) if row[9] is not None else None,
+                cast(Literal["combined", "suggestions", "assignments"], row[10]),
+            )
+            for row in rows
+        ]
+
+    def list_tag_previews(self, run_id: int) -> list[TagPreview]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT preview.run_id, sources.telegram_id, preview.message_id, "
+                "tags.id, tags.name, tags.key, tags.color, preview.confidence, "
+                "preview.applied_at "
+                "FROM tag_assignment_previews AS preview "
+                "JOIN sources ON sources.id = preview.source_id "
+                "JOIN tags ON tags.id = preview.tag_id "
+                "WHERE preview.run_id = ? "
+                "ORDER BY preview.confidence DESC, preview.message_id, tags.key",
+                (run_id,),
+            ).fetchall()
+        return [
+            TagPreview(
+                int(row[0]),
+                str(row[1]),
+                int(row[2]),
+                Tag(int(row[3]), str(row[4]), str(row[5]), row[6]),
+                float(row[7]),
+                row[8] is not None,
+            )
+            for row in rows
+        ]
+
+    def approve_tag_suggestion(
+        self,
+        suggestion_id: int,
+        name: str,
+        key: str,
+        merge_tag_id: int | None,
+    ) -> Tag:
+        with self._connection() as connection, connection:
+            return self._approve_tag_suggestion(
+                connection,
+                suggestion_id,
+                name,
+                key,
+                merge_tag_id,
+                None,
+            )
+
+    def approve_tag_suggestions(self, suggestion_ids: list[int], color: str) -> int:
+        unique_ids = list(dict.fromkeys(suggestion_ids))
+        if not unique_ids:
+            raise ValueError("At least one tag suggestion must be selected.")
+        with self._connection() as connection, connection:
+            for suggestion_id in unique_ids:
+                row = connection.execute(
+                    "SELECT name, key FROM tag_suggestions "
+                    "WHERE id = ? AND status = 'pending'",
+                    (suggestion_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError(
+                        "One or more selected tag suggestions are not pending."
+                    )
+                self._approve_tag_suggestion(
+                    connection,
+                    suggestion_id,
+                    str(row[0]),
+                    str(row[1]),
+                    None,
+                    color,
+                )
+            return len(unique_ids)
+
+    def _approve_tag_suggestion(
+        self,
+        connection: sqlite3.Connection,
+        suggestion_id: int,
+        name: str,
+        key: str,
+        merge_tag_id: int | None,
+        color: str | None,
+    ) -> Tag:
+        suggestion = connection.execute(
+            "SELECT name, key, status FROM tag_suggestions WHERE id = ?",
+            (suggestion_id,),
+        ).fetchone()
+        if suggestion is None or suggestion[2] != "pending":
+            raise ValueError("The selected tag suggestion is not pending.")
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        target_id = merge_tag_id
+        if target_id is None:
+            existing = connection.execute(
+                "SELECT tags.id, tags.name, tags.key, tags.color "
+                "FROM tags LEFT JOIN tag_aliases ON tag_aliases.tag_id = tags.id "
+                "WHERE tags.key = ? OR tag_aliases.key = ? LIMIT 1",
+                (key, key),
+            ).fetchone()
+            if existing is not None:
+                target_id = int(existing[0])
+            else:
+                cursor = connection.execute(
+                    "INSERT INTO tags (name, key, color, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (name, key, color, now),
+                )
+                target_id = self._insert_id(cursor)
+        target = connection.execute(
+            "SELECT name, key, color FROM tags WHERE id = ?", (target_id,)
+        ).fetchone()
+        if target is None:
+            raise ValueError("The selected tag does not exist.")
+        self._insert_tag_alias(
+            connection, target_id, str(suggestion[0]), str(suggestion[1])
+        )
+        self._insert_tag_alias(connection, target_id, name, key)
+        connection.execute(
+            "UPDATE tag_suggestions SET status = ?, tag_id = ?, "
+            "resolved_at = ? WHERE id = ?",
+            (
+                "merged" if str(suggestion[1]) != str(target[1]) else "approved",
+                target_id,
+                now,
+                suggestion_id,
+            ),
+        )
+        return Tag(target_id, str(target[0]), str(target[1]), target[2])
+
+    def reject_tag_suggestion(self, suggestion_id: int) -> TagSuggestion:
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connection() as connection, connection:
+            cursor = connection.execute(
+                "UPDATE tag_suggestions SET status = 'rejected', resolved_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (now, suggestion_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("The selected tag suggestion is not pending.")
+            row = connection.execute(
+                "SELECT tag_suggestions.id, sources.telegram_id, "
+                "tag_suggestions.name, tag_suggestions.key, tag_suggestions.score, "
+                "tag_suggestions.occurrences, tag_suggestions.evidence, "
+                "tag_suggestions.status, tag_suggestions.tag_id "
+                "FROM tag_suggestions JOIN sources "
+                "ON sources.id = tag_suggestions.source_id "
+                "WHERE tag_suggestions.id = ?",
+                (suggestion_id,),
+            ).fetchone()
+        if row is None:
+            raise sqlite3.DatabaseError("Could not read the rejected suggestion.")
+        return TagSuggestion(
+            int(row[0]),
+            str(row[1]),
+            str(row[2]),
+            str(row[3]),
+            float(row[4]),
+            int(row[5]),
+            self._decode_evidence(row[6]),
+            "rejected",
+            int(row[8]) if row[8] is not None else None,
+        )
+
+    def reject_tag_suggestions(self, suggestion_ids: list[int]) -> int:
+        unique_ids = list(dict.fromkeys(suggestion_ids))
+        if not unique_ids:
+            raise ValueError("At least one tag suggestion must be selected.")
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        placeholders = ", ".join("?" for _ in unique_ids)
+        with self._connection() as connection, connection:
+            cursor = connection.execute(
+                "UPDATE tag_suggestions SET status = 'rejected', resolved_at = ? "
+                f"WHERE id IN ({placeholders}) AND status = 'pending'",
+                (now, *unique_ids),
+            )
+            if cursor.rowcount != len(unique_ids):
+                raise ValueError(
+                    "One or more selected tag suggestions are not pending."
+                )
+            return cursor.rowcount
+
+    def apply_tagging_run(self, run_id: int) -> int:
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connection() as connection, connection:
+            run = connection.execute(
+                "SELECT analysis_target FROM tagging_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if run is None:
+                raise ValueError("The selected tagging run does not exist.")
+            if run[0] == "suggestions":
+                raise ValueError("The selected run has no assignment preview.")
+            rows = connection.execute(
+                "SELECT preview.source_id, preview.message_id, preview.tag_id, "
+                "preview.confidence "
+                "FROM tag_assignment_previews AS preview "
+                "LEFT JOIN tag_review_overrides AS overrides "
+                "ON overrides.source_id = preview.source_id "
+                "AND overrides.message_id = preview.message_id "
+                "AND overrides.tag_id = preview.tag_id "
+                "AND overrides.blocked = 1 "
+                "WHERE preview.run_id = ? AND preview.applied_at IS NULL "
+                "AND overrides.tag_id IS NULL",
+                (run_id,),
+            ).fetchall()
+            applied = 0
+            for source_db_id, message_id, tag_id, confidence in rows:
+                cursor = connection.execute(
+                    "INSERT OR IGNORE INTO tag_assignments "
+                    "(source_id, message_id, tag_id, origin, confidence, run_id, "
+                    "created_at) VALUES (?, ?, ?, 'context', ?, ?, ?)",
+                    (
+                        source_db_id,
+                        message_id,
+                        tag_id,
+                        confidence,
+                        run_id,
+                        now,
+                    ),
+                )
+                applied += cursor.rowcount
+                connection.execute(
+                    "UPDATE tag_assignment_previews SET applied_at = ? "
+                    "WHERE run_id = ? AND source_id = ? AND message_id = ? "
+                    "AND tag_id = ?",
+                    (now, run_id, source_db_id, message_id, tag_id),
+                )
+            connection.execute(
+                "UPDATE tagging_runs SET status = 'applied', applied_at = "
+                "COALESCE(applied_at, ?) WHERE id = ?",
+                (now, run_id),
+            )
+            return applied
+
+    def set_context_tag_blocked(
+        self, source_id: str, message_id: int, tag_id: int, blocked: bool
+    ) -> None:
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connection() as connection, connection:
+            post_id = self._post_source_key(connection, source_id, message_id)
+            if post_id is None:
+                raise ValueError("The selected post does not exist.")
+            if blocked:
+                connection.execute(
+                    "INSERT INTO tag_review_overrides "
+                    "(source_id, message_id, tag_id, blocked, created_at) "
+                    "VALUES (?, ?, ?, 1, ?) "
+                    "ON CONFLICT (source_id, message_id, tag_id) "
+                    "DO UPDATE SET blocked = 1, created_at = excluded.created_at",
+                    (post_id, message_id, tag_id, now),
+                )
+                connection.execute(
+                    "DELETE FROM tag_assignments "
+                    "WHERE source_id = ? AND message_id = ? AND tag_id = ? "
+                    "AND origin = 'context'",
+                    (post_id, message_id, tag_id),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM tag_review_overrides "
+                    "WHERE source_id = ? AND message_id = ? AND tag_id = ?",
+                    (post_id, message_id, tag_id),
+                )
+
+    @staticmethod
+    def _decode_evidence(value: object) -> tuple[tuple[str, int], ...]:
+        decoded = json.loads(str(value))
+        if not isinstance(decoded, list):
+            raise sqlite3.DatabaseError("Stored tag suggestion evidence is invalid.")
+        return tuple((str(item[0]), int(item[1])) for item in decoded)
 
     def has_password_verifier(self) -> bool:
         return self.get_password_verifier() is not None
@@ -539,6 +1169,20 @@ class Repository:
         return (
             connection.execute("SELECT 1 FROM tags WHERE id = ?", (tag_id,)).fetchone()
             is not None
+        )
+
+    @staticmethod
+    def _insert_tag_alias(
+        connection: sqlite3.Connection, tag_id: int, name: str, key: str
+    ) -> None:
+        owner = connection.execute(
+            "SELECT tag_id FROM tag_aliases WHERE key = ?", (key,)
+        ).fetchone()
+        if owner is not None and int(owner[0]) != tag_id:
+            raise sqlite3.IntegrityError("The tag alias key already exists.")
+        connection.execute(
+            "INSERT OR IGNORE INTO tag_aliases (tag_id, name, key) VALUES (?, ?, ?)",
+            (tag_id, name, key),
         )
 
     @staticmethod

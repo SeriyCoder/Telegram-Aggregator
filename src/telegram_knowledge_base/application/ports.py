@@ -10,8 +10,32 @@ from telegram_knowledge_base.domain.models import (
     Progress,
     Source,
     Tag,
+    TaggingRun,
+    TagPreview,
     TagRule,
+    TagSuggestion,
 )
+from telegram_knowledge_base.domain.tagging import (
+    TagAssignment,
+    TaggingPost,
+    TagProfile,
+    TagSuggestionCandidate,
+)
+
+
+class TaggingEngine(Protocol):
+    version: str
+
+    def suggest_tags(
+        self,
+        posts: list[TaggingPost],
+        profiles: list[TagProfile],
+        excluded_keys: frozenset[str] = frozenset(),
+    ) -> list[TagSuggestionCandidate]: ...
+
+    def assign_tags(
+        self, posts: list[TaggingPost], profiles: list[TagProfile]
+    ) -> list[TagAssignment]: ...
 
 
 class FloodWait(Exception):
@@ -94,6 +118,61 @@ class KnowledgeStore(Protocol):
     def set_bookmark(self, source_id: str, message_id: int, present: bool) -> None: ...
 
     def query_posts(self, query: PostQuery) -> PostPage: ...
+
+    def list_tags(self) -> list[Tag]: ...
+
+    def find_tag_by_key(self, key: str) -> Tag | None: ...
+
+
+class TaggingStore(Protocol):
+    def list_tagging_posts(self, source_id: str) -> list[TaggingPost]: ...
+
+    def list_tag_profiles(self, source_id: str) -> list[TagProfile]: ...
+
+    def list_tag_blocks(self, source_id: str) -> frozenset[tuple[str, int, int]]: ...
+
+    def save_tagging_analysis(
+        self,
+        source_id: str,
+        engine_version: str,
+        minimum_confidence: float,
+        suggestions: list[TagSuggestionCandidate] | None,
+        assignments: list[TagAssignment] | None,
+        minimum_suggestion_coverage: float = 0.05,
+    ) -> TaggingRun:
+        """Save a run; None skips a workflow, while an empty list records no results."""
+        ...
+
+    def list_tag_suggestions(
+        self,
+        source_id: str | None = None,
+        status: str | None = "pending",
+        engine_version: str | None = None,
+    ) -> list[TagSuggestion]: ...
+
+    def list_tagging_runs(self, source_id: str | None = None) -> list[TaggingRun]: ...
+
+    def list_tag_previews(self, run_id: int) -> list[TagPreview]: ...
+
+    def approve_tag_suggestion(
+        self,
+        suggestion_id: int,
+        name: str,
+        key: str,
+        merge_tag_id: int | None,
+    ) -> Tag: ...
+
+    def approve_tag_suggestions(self, suggestion_ids: list[int], color: str) -> int: ...
+
+    def reject_tag_suggestion(self, suggestion_id: int) -> TagSuggestion: ...
+
+    def reject_tag_suggestions(self, suggestion_ids: list[int]) -> int: ...
+
+    def apply_tagging_run(self, run_id: int) -> int: ...
+
+    def set_context_tag_blocked(
+        self, source_id: str, message_id: int, tag_id: int, blocked: bool
+    ) -> None: ...
 
 
 class AuthStore(Protocol):
