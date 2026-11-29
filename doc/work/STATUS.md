@@ -7,7 +7,7 @@
 | stage | idle |
 | active_memo | — |
 | last_audit | never |
-| updated | 2026-11-28 |
+| updated | 2026-11-29 |
 | contour_size | Full |
 
 ## Closed Items Log
@@ -20,3 +20,4 @@
 | 2026-11-22 | MVP-03 | Правила отбора, теги, закладки и полнотекстовый поиск | `doc/work/archive/phase-1/MVP-03-memo.md`, `MVP-03-test-plan.md` |
 | 2026-11-23 | MVP-04 | Защищённый локальный браузерный интерфейс | `doc/work/archive/phase-1/MVP-04-memo.md`, `MVP-04-test-plan.md` |
 | 2026-11-28 | FUTURE-04 | Локальная контекстная система тегов | `doc/work/archive/phase-1/FUTURE-04-memo.md`, `FUTURE-04-test-plan.md` |
+| 2026-11-29 | FUTURE-12 | Папка входящих экспортов Telegram Desktop | `doc/work/archive/phase-1/FUTURE-12-memo.md`, `FUTURE-12-test-plan.md` |

@@ -89,6 +89,17 @@ class ImportStore(Protocol):
 
     def save_import(self, source: Source, posts: list[Post]) -> int: ...
 
+    def has_imported_export(self, content_sha256: str) -> bool: ...
+
+    def save_inbox_import(
+        self,
+        source: Source,
+        posts: list[Post],
+        content_sha256: str,
+        *,
+        skipped_messages: int,
+    ) -> int: ...
+
 
 class KnowledgeStore(Protocol):
     def create_tag(self, name: str, key: str, color: str | None) -> Tag: ...

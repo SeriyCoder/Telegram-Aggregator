@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from telegram_knowledge_base.adapters.storage.lock import AccountInUse, AccountLock
 from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
 from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
@@ -19,6 +20,7 @@ from telegram_knowledge_base.application.auth import (
     logout,
     setup_password,
 )
+from telegram_knowledge_base.application.importing import import_export_inbox
 from telegram_knowledge_base.application.knowledge import (
     create_filter_rule,
     create_tag_rule,
@@ -64,10 +66,13 @@ _EXPECTED_ORIGIN = "http://127.0.0.1:8765"
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     current = settings or load_settings()
+    current.inbox_dir.mkdir(parents=True, exist_ok=True)
     initialize_database(current.database_path)
     app = FastAPI(title="Telegram Knowledge Base", docs_url=None, redoc_url=None)
     app.state.repository = Repository(current.database_path)
     app.state.settings = current
+    app.state.last_inbox_report = None
+    app.state.inbox_import_busy = False
     app.state.tagging_engine = LocalTaggingEngine()
     templates = Jinja2Templates(directory=str(_PACKAGE / "templates"))
     app.mount(
@@ -644,8 +649,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {
                 "sources": store.list_sources(),
                 "counts": store.count_posts_by_source(),
+                "inbox_dir": current.inbox_dir,
+                "inbox_imports": store.list_export_imports(),
+                "last_inbox_report": app.state.last_inbox_report,
+                "inbox_import_busy": app.state.inbox_import_busy,
             },
         )
+
+    @app.post("/sources/import-inbox")
+    def sources_import_inbox(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                app.state.last_inbox_report = import_export_inbox(
+                    store, current.inbox_dir
+                )
+                app.state.inbox_import_busy = False
+        except AccountInUse:
+            app.state.inbox_import_busy = True
+        return RedirectResponse("/sources#import-inbox", status_code=303)
 
     @app.post("/sources/{source_id}/enabled")
     def source_enabled(

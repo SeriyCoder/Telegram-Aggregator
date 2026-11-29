@@ -89,6 +89,44 @@ def test_newer_unknown_schema_is_rejected_without_changing_data(tmp_path: Path) 
         ]
 
 
+def test_version_seven_database_migrates_import_journal_without_losing_posts(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+
+    database = tmp_path / "knowledge.sqlite3"
+    migrations = (
+        Path(__file__).resolve().parents[4]
+        / "src"
+        / "telegram_knowledge_base"
+        / "adapters"
+        / "storage"
+        / "migrations"
+    )
+    with sqlite3.connect(database) as connection:
+        for migration in sorted(migrations.glob("000*.sql")):
+            if int(migration.name[:4]) <= 7:
+                connection.executescript(migration.read_text(encoding="utf-8"))
+        connection.execute("PRAGMA user_version = 7")
+        connection.execute("INSERT INTO sources (id, telegram_id) VALUES (1, '123')")
+        connection.execute(
+            "INSERT INTO posts (source_id, message_id, text, published_at) "
+            "VALUES (1, 10, 'preserved', '2026-01-01T00:00:00Z')"
+        )
+
+    initialize_database(database)
+
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("SELECT text FROM posts").fetchall() == [
+            ("preserved",)
+        ]
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'export_imports'"
+        ).fetchone() == ("export_imports",)
+
+
 def test_version_one_database_is_migrated_without_losing_posts(tmp_path: Path) -> None:
     from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
 
@@ -148,7 +186,7 @@ def test_version_two_database_backfills_search_and_knowledge_schema(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
         tables = {
             row[0]
             for row in connection.execute(
@@ -274,7 +312,7 @@ def test_version_three_database_adds_web_auth_without_losing_knowledge(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (7,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (8,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -331,7 +369,7 @@ def test_version_four_database_migrates_manual_tags_to_context_schema(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (7,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (8,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -403,7 +441,7 @@ def test_version_six_preserves_suggestions_and_assignment_preview(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (7,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (8,)
         assert connection.execute(
             "SELECT analysis_target FROM tagging_runs WHERE id = 1"
         ).fetchone() == ("combined",)

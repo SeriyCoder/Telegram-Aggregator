@@ -15,7 +15,8 @@ refuse and name the missing step.
 1. Re-run the full suite, type check and linter. Anything red: stop, set
    `stage: blocked`, report. No approval overrides this gate.
 2. Compare the memo's Files table with the files actually changed. Explain every
-   difference in Deviations.
+   difference in Deviations. For `kind: research`, confirm no file under
+   `src/` or `tests/` changed; if one did, stop with `stage: blocked`.
 3. Tick the item in [backlog.md](../../doc/backlog.md). This is the only step
    allowed to tick a box.
 4. Sync documentation from the code: the

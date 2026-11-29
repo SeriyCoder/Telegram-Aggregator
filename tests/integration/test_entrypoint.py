@@ -182,6 +182,62 @@ def test_repeated_import_reports_existing_posts_and_adds_nothing(
     assert Repository(load_settings().database_path).count_posts() == 2
 
 
+def test_import_inbox_command_imports_exports_without_printing_post_text(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.config.settings import load_settings
+
+    data_dir = tmp_path / "data"
+    inbox_export = data_dir / "inbox" / "first-channel" / "result.json"
+    inbox_export.parent.mkdir(parents=True)
+    inbox_export.write_bytes((FIXTURES / "public_channel.json").read_bytes())
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(sys, "argv", ["telegram_knowledge_base", "import-inbox"])
+
+    assert main() == 0
+    output = capsys.readouterr().out
+    assert "Synthetic Channel" in output
+    assert "New: 2" in output
+    assert "Plain synthetic post" not in output
+    assert "Синтетическая часть" not in output
+
+    assert main() == 0
+    repeated = capsys.readouterr().out
+    assert Repository(load_settings().database_path).count_posts() == 2
+    assert "Plain synthetic post" not in repeated
+
+
+def test_import_inbox_error_does_not_echo_file_name_path_or_json_content(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+
+    data_dir = tmp_path / "data"
+    inbox = data_dir / "inbox"
+    inbox.mkdir(parents=True)
+    sentinel = "synthetic-private-export-text"
+    file_path = inbox / "private-file-name.json"
+    file_path.write_text(sentinel, encoding="utf-8")
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(sys, "argv", ["telegram_knowledge_base", "import-inbox"])
+
+    with caplog.at_level(logging.ERROR):
+        assert main() == 0
+
+    output = capsys.readouterr()
+    rendered = output.out + output.err + caplog.text
+    assert sentinel not in rendered
+    assert str(file_path) not in rendered
+    assert file_path.name not in rendered
+
+
 def test_import_does_not_load_the_telegram_client(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

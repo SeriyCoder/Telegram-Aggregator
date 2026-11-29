@@ -63,6 +63,55 @@ def test_post_mutation_requires_csrf_and_exact_loopback_origin(
         assert response.status_code in {400, 403}
 
 
+def test_import_inbox_route_requires_authentication(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    repository = Repository(web_database)
+    post_count = repository.count_posts()
+    response = client.post("/sources/import-inbox", follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] in {"/login", "/setup"}
+    assert repository.count_posts() == post_count
+
+
+def test_import_inbox_route_requires_csrf_and_loopback_origin(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    repository = Repository(web_database)
+    post_count = repository.count_posts()
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    page = client.get("/sources")
+    token = csrf_token(page.text)
+
+    missing_token = client.post(
+        "/sources/import-inbox",
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/sources/import-inbox",
+        data={"csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert missing_token.status_code in {400, 403}
+    assert foreign_origin.status_code in {400, 403}
+    assert repository.count_posts() == post_count
+
+
 def test_assignment_preparation_requires_auth_csrf_and_valid_target(
     client: TestClient, web_database: Path
 ) -> None:

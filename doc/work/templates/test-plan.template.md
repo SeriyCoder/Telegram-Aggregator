@@ -7,6 +7,15 @@
 | created | <YYYY-MM-DD> |
 | state | red |
 
+<!-- state: red -> green for kind: behaviour. For kind: research use
+     state: not-applicable, fill only "Why No New Tests" and the Run Record
+     baseline, and delete the remaining sections. -->
+
+## Why No New Tests (kind: research only)
+
+The memo changes no file under `src/` or `tests/`; name the documents it
+produces and why no behaviour can regress.
+
 ## Test Files
 
 | Path | Runner | Covers |

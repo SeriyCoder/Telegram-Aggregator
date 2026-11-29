@@ -8,7 +8,13 @@ description: 'Step 3 — implement the approved memo until the suite is green. N
 ## Preconditions
 
 [STATUS.md](../../doc/work/STATUS.md) `stage` must be `tests` and the active
-test plan must be `state: red`. Otherwise refuse and name the missing step.
+test plan must be `state: red`, or `state: not-applicable` when the memo has
+`kind: research`. Otherwise refuse and name the missing step.
+
+For `kind: research`, produce only the documents the memo names. Changing any
+file under `src/` or `tests/` is out of scope: stop, set `stage: blocked` and
+ask for the memo to be reclassified. Step 2 (full suite, type check, linter)
+still runs, and the Run Record keeps `state: not-applicable`.
 
 ## Do
 

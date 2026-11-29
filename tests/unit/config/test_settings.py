@@ -23,6 +23,7 @@ def test_defaults_use_local_user_data_and_approved_limits(
     assert settings.data_dir.is_relative_to(tmp_path)
     assert not settings.data_dir.is_relative_to(project_root)
     assert settings.database_path.parent == settings.data_dir
+    assert settings.inbox_dir == settings.data_dir / "inbox"
     assert settings.collection_limit == 500
     assert settings.page_size == 50
     assert settings.web_host == "127.0.0.1"

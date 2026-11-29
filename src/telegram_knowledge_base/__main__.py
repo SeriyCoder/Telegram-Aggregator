@@ -3,7 +3,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from telegram_knowledge_base.adapters.storage.lock import AccountLock
+from telegram_knowledge_base.adapters.storage.lock import AccountInUse, AccountLock
 from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
 from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
@@ -11,6 +11,7 @@ from telegram_knowledge_base.adapters.telegram_export.parser import parse_export
 from telegram_knowledge_base.application.importing import (
     SourceDisabledError,
     import_channel_export,
+    import_export_inbox,
 )
 from telegram_knowledge_base.application.tagging import (
     analyze_source_tags,
@@ -35,6 +36,7 @@ def _parser() -> argparse.ArgumentParser:
     sync.add_argument("source_id")
     load = commands.add_parser("import")
     load.add_argument("path")
+    commands.add_parser("import-inbox")
     tagging = commands.add_parser("tagging")
     tagging_commands = tagging.add_subparsers(dest="tagging_command", required=True)
     analyze = tagging_commands.add_parser("analyze")
@@ -62,6 +64,7 @@ def main() -> int:
     try:
         settings = load_settings()
         settings.data_dir.mkdir(parents=True, exist_ok=True)
+        settings.inbox_dir.mkdir(parents=True, exist_ok=True)
         initialize_database(settings.database_path)
         repository = Repository(settings.database_path)
         if arguments.command == "web":
@@ -115,6 +118,28 @@ def main() -> int:
             print(f"New: {report.new_posts}")
             print(f"Existing: {report.existing_posts}")
             print(f"Skipped: {report.skipped_messages}")
+            return 0
+        if arguments.command == "import-inbox":
+            try:
+                with AccountLock(settings.data_dir / "inbox-import.lock"):
+                    inbox_report = import_export_inbox(repository, settings.inbox_dir)
+            except AccountInUse:
+                print("An inbox import is already running.", file=sys.stderr)
+                return 1
+            for number, item in enumerate(inbox_report.files, start=1):
+                label = item.source_title or item.error_category or item.status
+                print(
+                    f"{number}. {label} "
+                    f"New: {item.new_posts} "
+                    f"Existing: {item.existing_posts} "
+                    f"Skipped: {item.skipped_messages}"
+                )
+            imported = sum(item.status == "imported" for item in inbox_report.files)
+            failed = sum(item.status == "error" for item in inbox_report.files)
+            print(
+                f"Files: {len(inbox_report.files)}; imported: {imported}; "
+                f"errors: {failed}; remaining: {inbox_report.remaining_count}"
+            )
             return 0
         if arguments.command == "status":
             print(f"Database: {settings.database_path}")

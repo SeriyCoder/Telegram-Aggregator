@@ -144,6 +144,47 @@ def test_repeated_import_creates_no_duplicates_and_keeps_first_version(
     ]
 
 
+def test_inbox_import_records_hash_atomically_without_storing_file_paths(
+    repository: Repository,
+) -> None:
+    source = Source("1234567890", None, "Synthetic Channel", True, True)
+    content_hash = "a" * 64
+
+    assert (
+        repository.save_inbox_import(
+            source,
+            [Post(10, "synthetic post", "2026-01-01T00:00:00Z")],
+            content_hash,
+            skipped_messages=2,
+        )
+        == 1
+    )
+    assert repository.has_imported_export(content_hash)
+
+    with sqlite3.connect(repository.database) as connection:
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(export_imports)")
+        }
+        assert not {"path", "file_path", "filename", "file_name"} & columns
+
+
+def test_failed_inbox_save_rolls_back_both_posts_and_import_hash(
+    repository: Repository,
+) -> None:
+    content_hash = "b" * 64
+
+    with pytest.raises(ValueError):
+        repository.save_inbox_import(
+            Source("1234567890", None, "Synthetic Channel", True, True),
+            [Post(0, "invalid synthetic post", "2026-01-01T00:00:00Z")],
+            content_hash,
+            skipped_messages=0,
+        )
+
+    assert not repository.has_imported_export(content_hash)
+    assert repository.list_posts("1234567890") == []
+
+
 def test_import_with_invalid_post_changes_nothing(repository: Repository) -> None:
     source = Source("1234567890", None, "Synthetic Channel", True, True)
 

@@ -108,6 +108,65 @@ def test_feed_accepts_browser_datetime_local_range(client: TestClient) -> None:
     assert response.status_code == 200
 
 
+def test_sources_page_shows_fixed_inbox_and_import_action(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.config.settings import load_settings
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+
+    page = client.get("/sources")
+
+    assert page.status_code == 200
+    assert str(load_settings().data_dir / "inbox") in page.text
+    assert "Проверить папку" in page.text
+
+
+def test_authenticated_import_inbox_action_redirects_without_post_text(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.config.settings import load_settings
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    inbox_export = load_settings().data_dir / "inbox" / "channel" / "result.json"
+    inbox_export.parent.mkdir(parents=True, exist_ok=True)
+    fixture = Path(__file__).resolve().parents[2] / "fixtures" / "exports"
+    inbox_export.write_bytes((fixture / "public_channel.json").read_bytes())
+    page = client.get("/sources")
+
+    response = client.post(
+        "/sources/import-inbox",
+        data={"csrf_token": csrf_token(page.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sources#import-inbox"
+    refreshed = client.get("/sources")
+    assert "2" in refreshed.text
+    assert "Plain synthetic post" not in refreshed.text
+
+
 def test_bookmark_toggle_changes_the_bookmarked_feed(client: TestClient) -> None:
     setup = client.get("/setup")
     client.post(

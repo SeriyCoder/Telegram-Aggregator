@@ -5,11 +5,19 @@
 | item | <ITEM-ID> |
 | epic | <epic> |
 | phase | <phase from STATUS> |
+| kind | behaviour |
 | status | draft |
 | created | <YYYY-MM-DD> |
 | closed | — |
 
 <!-- No code anywhere in this memo: prose, tables and file paths only. -->
+<!-- kind: behaviour (changes code, tests, schema or config) or research
+     (documents only: ADR, spec notes, backlog; no file under src/ or tests/). -->
+
+<!-- For kind: research, the Definition of Done replaces "Tests written first
+     and seen red" with "Existing suite baseline recorded; no file under src/
+     or tests/ changed". -->
+
 
 ## Problem
 

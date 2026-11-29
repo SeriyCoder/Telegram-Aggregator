@@ -22,6 +22,9 @@ Item: `${input:item:Backlog item ID, e.g. M1-01}`
    item touches.
 2. Copy [memo.template.md](../../doc/work/templates/memo.template.md) to
    `doc/work/active/<ITEM-ID>-memo.md` and fill every section. `status: draft`.
+   Set `kind: research` only when the item produces documents alone (ADR,
+   evaluation, spec notes, backlog) and changes no file under `src/` or
+   `tests/`; otherwise `kind: behaviour`.
 3. The **Privacy and Credential Safety** section is mandatory and specific to the item. "Not
    affected" needs a one-sentence reason.
 4. List every file expected to change. Put at least two entries in *Out of

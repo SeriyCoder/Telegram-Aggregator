@@ -10,7 +10,11 @@ toolchain and naming convention established by MVP-01. Unit and integration
 tests use fakes for Telegram and never require credentials or network access.
 
 - Tests are written in `/2-tests`, before implementation, and must fail first
-  for the intended reason.
+  for the intended reason. The only exception is a memo with
+  `kind: research`, which changes no file under `src/` or `tests/`; it records
+  the existing suite as a baseline instead of inventing failing tests. Any
+  change to code, schema, storage, authentication or network keeps the RED
+  requirement and the mandatory category below.
 - Keep tests minimal and limited to behaviour changed or required by the active
   item. Test the smallest contract, edge cases and privacy boundary that can
   prevent a real regression; do not add broad tests for unchanged product

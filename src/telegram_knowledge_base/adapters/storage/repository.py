@@ -14,6 +14,7 @@ from telegram_knowledge_base.domain.filtering import (
     validate_query,
 )
 from telegram_knowledge_base.domain.models import (
+    ExportImportRecord,
     FilterRule,
     Post,
     PostPage,
@@ -114,6 +115,102 @@ class Repository:
                 )
                 created += cursor.rowcount
             return created
+
+    def has_imported_export(self, content_sha256: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM export_imports WHERE content_sha256 = ?",
+                (content_sha256,),
+            ).fetchone()
+        return row is not None
+
+    def save_inbox_import(
+        self,
+        source: Source,
+        posts: list[Post],
+        content_sha256: str,
+        *,
+        skipped_messages: int,
+    ) -> int:
+        if len(content_sha256) != 64 or any(
+            character not in "0123456789abcdef" for character in content_sha256
+        ):
+            raise ValueError("Invalid export content hash.")
+        if skipped_messages < 0:
+            raise ValueError("Invalid skipped-message count.")
+
+        with self._connection() as connection, connection:
+            previous = connection.execute(
+                "SELECT 1 FROM export_imports WHERE content_sha256 = ?",
+                (content_sha256,),
+            ).fetchone()
+            if previous is not None:
+                return 0
+
+            connection.execute(
+                "INSERT INTO sources (telegram_id, username, title) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT (telegram_id) DO UPDATE SET "
+                "username = COALESCE(excluded.username, username), "
+                "title = excluded.title",
+                (source.telegram_id, source.username, source.title),
+            )
+            created = 0
+            for post in posts:
+                if post.message_id < 1 or not post.text or not post.published_at:
+                    raise ValueError("Invalid post data.")
+                cursor = connection.execute(
+                    "INSERT OR IGNORE INTO posts "
+                    "(source_id, message_id, text, published_at) "
+                    "SELECT id, ?, ?, ? FROM sources WHERE telegram_id = ?",
+                    (
+                        post.message_id,
+                        post.text,
+                        post.published_at,
+                        source.telegram_id,
+                    ),
+                )
+                created += cursor.rowcount
+
+            connection.execute(
+                "INSERT INTO export_imports "
+                "(content_sha256, source_telegram_id, new_posts, existing_posts, "
+                "skipped_messages, imported_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    content_sha256,
+                    source.telegram_id,
+                    created,
+                    len(posts) - created,
+                    skipped_messages,
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                ),
+            )
+            return created
+
+    def list_export_imports(self, limit: int = 10) -> list[ExportImportRecord]:
+        if limit < 1:
+            raise ValueError("The export-import history limit must be positive.")
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT sources.title, export_imports.new_posts, "
+                "export_imports.existing_posts, export_imports.skipped_messages, "
+                "export_imports.imported_at FROM export_imports "
+                "JOIN sources ON sources.telegram_id = "
+                "export_imports.source_telegram_id "
+                "ORDER BY export_imports.imported_at DESC, "
+                "export_imports.content_sha256 LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            ExportImportRecord(
+                row[0],
+                int(row[1]),
+                int(row[2]),
+                int(row[3]),
+                row[4],
+            )
+            for row in rows
+        ]
 
     def commit_batch(
         self, source_id: str, posts: list[Post], progress: Progress

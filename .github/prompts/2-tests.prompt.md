@@ -27,6 +27,13 @@ description: 'Step 2 — write the test plan and real failing tests for the appr
 If the toolchain does not exist yet and this item creates it, the RED evidence is
 the missing or failing test command itself; record exactly what failed.
 
+**Research items (`kind: research`).** Do not invent failing tests. Create the
+test plan with `state: not-applicable`, fill *Why No New Tests*, run the
+existing full suite once and record it as the baseline in the Run Record. If
+the baseline is red, stop with `stage: blocked`. Then set `stage: tests`. If
+the research turns out to need any change under `src/` or `tests/`, the memo
+must be reclassified to `kind: behaviour`, re-approved and this step re-run.
+
 ## Never
 
 - Implement behaviour to make a test pass.

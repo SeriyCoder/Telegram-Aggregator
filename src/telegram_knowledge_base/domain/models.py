@@ -57,6 +57,31 @@ class ImportReport:
 
 
 @dataclass(frozen=True, slots=True)
+class InboxImportItem:
+    status: Literal["imported", "duplicate", "disabled", "error"]
+    source_title: str | None = None
+    new_posts: int = 0
+    existing_posts: int = 0
+    skipped_messages: int = 0
+    error_category: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class InboxImportReport:
+    files: list[InboxImportItem]
+    remaining_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ExportImportRecord:
+    source_title: str
+    new_posts: int
+    existing_posts: int
+    skipped_messages: int
+    imported_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class Tag:
     id: int
     name: str

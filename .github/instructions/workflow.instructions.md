@@ -22,6 +22,13 @@ project state or next steps, then the active memo if one exists.
 
 One item at a time. Scope creep becomes a backlog item, never a silent addition.
 
+A memo with `kind: research` produces documents only. Its `/2-tests` records
+the existing suite as a baseline (`state: not-applicable`) instead of new
+failing tests; for that research item only, `/3-implement` and `/4-close` keep
+the full green gate and refuse any change under `src/` or `tests/`. Memos with
+`kind: behaviour` keep the normal RED-first loop and change `src/` and
+`tests/` as usual.
+
 Use the loop for changes to collection, filtering, persistence/schema, search,
 authentication, network exposure, secret handling, backups or external
 integrations. Direct edits are limited to copy, translation strings and

@@ -2,6 +2,53 @@
 {% block title %}Источники{% endblock %}
 {% block content %}
 <h1>Источники</h1>
+<section class="panel" id="import-inbox">
+  <h2>Папка импорта</h2>
+  <p>Положите сюда JSON-экспорты Telegram Desktop или папки экспорта:</p>
+  <p><code>{{ inbox_dir }}</code></p>
+  <form method="post" action="/sources/import-inbox">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Проверить папку</button>
+  </form>
+  <details>
+    <summary>Как пользоваться</summary>
+    <ol>
+      <li>Экспортируйте историю одного канала или связанной группы в формате JSON.</li>
+      <li>Скопируйте файл JSON в папку выше или поместите туда папку экспорта.</li>
+      <li>Нажмите «Проверить папку». Уже обработанные файлы повторно не читаются.</li>
+    </ol>
+    <p>Повторные и пересекающиеся периоды безопасны: существующие публикации не дублируются и не заменяются. Приложение не скачивает данные из Telegram и не удаляет файлы.</p>
+    <p>За один запуск обрабатывается не более 50 новых файлов; размер одного файла — до 512 МиБ. Остаток можно обработать следующим запуском.</p>
+  </details>
+  {% if inbox_import_busy %}
+  <p role="status">Импорт уже выполняется в другом процессе. Повторите позже.</p>
+  {% endif %}
+  {% if last_inbox_report is not none %}
+  <h3>Последний запуск</h3>
+  <p>Файлов: {{ last_inbox_report.files|length }}; осталось: {{ last_inbox_report.remaining_count }}.</p>
+  <ul>
+    {% for item in last_inbox_report.files %}
+    <li>
+      {{ item.source_title or item.error_category or item.status }} —
+      новые: {{ item.new_posts }}, существующие: {{ item.existing_posts }},
+      пропущено: {{ item.skipped_messages }}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if inbox_imports %}
+  <h3>Последние успешные импорты</h3>
+  <ul>
+    {% for item in inbox_imports %}
+    <li>
+      {{ item.source_title }} — новые: {{ item.new_posts }},
+      существующие: {{ item.existing_posts }},
+      пропущено: {{ item.skipped_messages }}; {{ item.imported_at }}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
 <section class="card-grid">
   {% for source in sources %}
   <article class="panel">

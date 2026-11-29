@@ -15,6 +15,10 @@ class Settings:
     web_host: str
     web_port: int
 
+    @property
+    def inbox_dir(self) -> Path:
+        return self.data_dir / "inbox"
+
 
 def load_settings() -> Settings:
     data_dir = _data_directory()
