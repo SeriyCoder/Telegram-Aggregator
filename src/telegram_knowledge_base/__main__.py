@@ -1,4 +1,5 @@
 import argparse
+import getpass
 import sqlite3
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
 from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
 from telegram_knowledge_base.adapters.telegram_export.parser import parse_export
+from telegram_knowledge_base.application.auth import reset_password
 from telegram_knowledge_base.application.importing import (
     SourceDisabledError,
     import_channel_export,
@@ -46,6 +48,7 @@ def _parser() -> argparse.ArgumentParser:
     apply = tagging_commands.add_parser("apply")
     apply.add_argument("run_id", type=int)
     commands.add_parser("web")
+    commands.add_parser("reset-password")
     commands.add_parser("status")
     return parser
 
@@ -65,6 +68,45 @@ def main() -> int:
         settings = load_settings()
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         settings.inbox_dir.mkdir(parents=True, exist_ok=True)
+        if arguments.command == "reset-password":
+            try:
+                with AccountLock(settings.data_dir / "web-server.lock"):
+                    initialize_database(settings.database_path)
+                    repository = Repository(settings.database_path)
+                    if not repository.has_password_verifier():
+                        print(
+                            "Local password is not configured. "
+                            "Complete GUI setup first.",
+                            file=sys.stderr,
+                        )
+                        return 1
+                    if not sys.stdin.isatty():
+                        print(
+                            "Password reset requires an interactive local console.",
+                            file=sys.stderr,
+                        )
+                        return 1
+                    password = getpass.getpass("New local password: ")
+                    confirmation = getpass.getpass("Confirm new local password: ")
+                    if password != confirmation:
+                        raise ValueError("The password confirmation does not match.")
+                    reset_password(repository, password)
+            except AccountInUse:
+                print(
+                    "The local GUI is running. Stop it before resetting the password.",
+                    file=sys.stderr,
+                )
+                return 1
+            except (EOFError, OSError, sqlite3.Error, ValueError):
+                print(
+                    "Password reset failed. Check the confirmation and local setup.",
+                    file=sys.stderr,
+                )
+                return 1
+            print(
+                "Local password reset completed. All browser sessions were signed out."
+            )
+            return 0
         initialize_database(settings.database_path)
         repository = Repository(settings.database_path)
         if arguments.command == "web":

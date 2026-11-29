@@ -1,6 +1,7 @@
 import logging
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,192 @@ def test_local_entrypoint_initializes_database_without_network(
 
     assert main() == 0
     assert load_settings().database_path.is_file()
+
+
+def test_password_reset_is_local_and_never_echoes_the_password(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import getpass
+
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.auth.passwords import (
+        hash_password,
+        verify_password,
+    )
+    from telegram_knowledge_base.adapters.auth.sessions import session_token_hash
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    data_dir = tmp_path / "data"
+    database = data_dir / "knowledge.sqlite3"
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    initialize_database(database)
+    repository = Repository(database)
+    repository.save_password_verifier(hash_password("old-local-password"))
+    token_hash = session_token_hash("synthetic-session-token")
+    repository.create_session(token_hash)
+    repository.save_import(
+        Source("123", None, "Example", True, True),
+        [Post(1, "private post text", "2026-01-01T00:00:00Z")],
+    )
+    new_password = "new-local-secret-123"
+    answers = iter([new_password, new_password])
+    prompts: list[str] = []
+
+    def read_password(prompt: str) -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr(getpass, "getpass", read_password)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sys, "argv", ["telegram-knowledge-base", "reset-password"])
+
+    try:
+        exit_code = main()
+    except SystemExit as error:
+        exit_code = error.code if isinstance(error.code, int) else 1
+
+    assert len(prompts) == 2
+    assert exit_code == 0
+    verifier = repository.get_password_verifier()
+    assert verifier is not None and verify_password(new_password, verifier)
+    assert repository.session_exists(token_hash) is False
+    assert repository.list_posts("123") == [
+        Post(1, "private post text", "2026-01-01T00:00:00Z")
+    ]
+    output = capsys.readouterr()
+    assert new_password not in output.out + output.err + caplog.text
+    assert new_password not in repr(sys.argv)
+
+
+def test_password_reset_rejects_mismatched_confirmation_without_changes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import getpass
+
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.auth.passwords import hash_password
+    from telegram_knowledge_base.adapters.auth.sessions import session_token_hash
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+
+    data_dir = tmp_path / "data"
+    database = data_dir / "knowledge.sqlite3"
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    initialize_database(database)
+    repository = Repository(database)
+    original_verifier = hash_password("old-local-password")
+    repository.save_password_verifier(original_verifier)
+    token_hash = session_token_hash("synthetic-session-token")
+    repository.create_session(token_hash)
+    answers = iter(["new-local-secret-123", "different-local-secret"])
+    prompts: list[str] = []
+
+    def read_password(prompt: str) -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr(getpass, "getpass", read_password)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sys, "argv", ["telegram-knowledge-base", "reset-password"])
+
+    try:
+        exit_code = main()
+    except SystemExit as error:
+        exit_code = error.code if isinstance(error.code, int) else 1
+
+    assert len(prompts) == 2
+    assert exit_code != 0
+    output = capsys.readouterr()
+    assert "new-local-secret-123" not in output.out + output.err
+    assert repository.get_password_verifier() == original_verifier
+    assert repository.session_exists(token_hash)
+
+
+def test_password_reset_refuses_noninteractive_input(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import getpass
+
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.auth.passwords import hash_password
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+
+    data_dir = tmp_path / "data"
+    database = data_dir / "knowledge.sqlite3"
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    initialize_database(database)
+    repository = Repository(database)
+    original_verifier = hash_password("old-local-password")
+    repository.save_password_verifier(original_verifier)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    monkeypatch.setattr(
+        getpass, "getpass", lambda _prompt: pytest.fail("Password prompt was shown")
+    )
+    monkeypatch.setattr(sys, "argv", ["telegram-knowledge-base", "reset-password"])
+
+    assert main() != 0
+
+    output = capsys.readouterr()
+    assert "interactive local console" in output.err
+    assert repository.get_password_verifier() == original_verifier
+
+
+def test_password_reset_requires_the_web_server_lock(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import getpass
+
+    from telegram_knowledge_base import __main__ as entrypoint
+    from telegram_knowledge_base.adapters.auth.passwords import hash_password
+    from telegram_knowledge_base.adapters.storage.lock import AccountInUse
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+
+    data_dir = tmp_path / "data"
+    database = data_dir / "knowledge.sqlite3"
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    initialize_database(database)
+    repository = Repository(database)
+    original_verifier = hash_password("old-local-password")
+    repository.save_password_verifier(original_verifier)
+
+    lock_attempts: list[Path] = []
+
+    class BusyLock:
+        def __init__(self, path: Path) -> None:
+            lock_attempts.append(path)
+
+        def __enter__(self) -> None:
+            raise AccountInUse("busy")
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(entrypoint, "AccountLock", BusyLock)
+    monkeypatch.setattr(
+        getpass, "getpass", lambda _prompt: pytest.fail("Prompt shown while busy")
+    )
+    monkeypatch.setattr(sys, "argv", ["telegram-knowledge-base", "reset-password"])
+
+    try:
+        exit_code = entrypoint.main()
+    except SystemExit as error:
+        exit_code = error.code if isinstance(error.code, int) else 1
+
+    assert lock_attempts == [data_dir / "web-server.lock"]
+    assert exit_code != 0
+    assert repository.get_password_verifier() == original_verifier
 
 
 def test_status_reports_counts_without_printing_post_content(

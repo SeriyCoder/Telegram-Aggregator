@@ -50,6 +50,13 @@ h1, h2, p { overflow-wrap: anywhere; }
 }
 .auth-card { margin: 5vh auto; max-width: 440px; }
 form label { display: grid; gap: .3rem; font-weight: 600; }
+.auth-card .remember-browser {
+  align-items: center;
+  display: flex;
+  font-weight: 400;
+  gap: .5rem;
+}
+.auth-card .remember-browser input { margin: 0; padding: 0; width: auto; }
 input, select {
   background: white;
   border: 1px solid #b8c0cc;

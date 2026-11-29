@@ -16,6 +16,8 @@ from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
 from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
 from telegram_knowledge_base.application.auth import (
+    DEFAULT_SESSION_TTL,
+    REMEMBERED_SESSION_TTL,
     login,
     logout,
     setup_password,
@@ -59,7 +61,8 @@ from telegram_knowledge_base.web.forms import (
 
 _SESSION_COOKIE = "session"
 _CSRF_COOKIE = "csrf"
-_SESSION_SECONDS = 12 * 60 * 60
+_SESSION_SECONDS = int(DEFAULT_SESSION_TTL.total_seconds())
+_REMEMBERED_SESSION_SECONDS = int(REMEMBERED_SESSION_TTL.total_seconds())
 _PACKAGE = Path(__file__).resolve().parent
 _EXPECTED_ORIGIN = "http://127.0.0.1:8765"
 
@@ -170,12 +173,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def login_post(
         request: Request,
         password: str = Form(),
+        remember_browser: bool = Form(False),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(repository),
     ) -> Response:
         try:
             secure_form(request, csrf_token)
-            return login_response(store, password)
+            return login_response(store, password, remember_browser=remember_browser)
         except ValueError:
             logout(store, request.cookies.get(_SESSION_COOKIE) or "")
             csrf = ensure_csrf_cookie(request)
@@ -738,13 +742,15 @@ def _tag_catalog_url(
     return f"{target}#{anchor}" if anchor else target
 
 
-def login_response(store: Repository, password: str) -> Response:
-    token = login(store, password)
+def login_response(
+    store: Repository, password: str, *, remember_browser: bool = False
+) -> Response:
+    token = login(store, password, remember_browser=remember_browser)
     response = RedirectResponse("/", status_code=303)
     response.set_cookie(
         _SESSION_COOKIE,
         token,
-        max_age=_SESSION_SECONDS,
+        max_age=(_REMEMBERED_SESSION_SECONDS if remember_browser else _SESSION_SECONDS),
         httponly=True,
         samesite="strict",
     )

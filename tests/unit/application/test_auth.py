@@ -1,5 +1,8 @@
+from datetime import timedelta
+
 import pytest
 
+from telegram_knowledge_base.application import auth as auth_use_cases
 from telegram_knowledge_base.application.auth import (
     authenticate,
     login,
@@ -24,7 +27,10 @@ class Store:
     def get_password_verifier(self) -> str | None:
         return self.verifier
 
-    def create_session(self, token_hash: str) -> None:
+    def create_session(
+        self, token_hash: str, *, expires_in: timedelta = timedelta(hours=12)
+    ) -> None:
+        del expires_in
         self.sessions.add(token_hash)
 
     def delete_session(self, token_hash: str) -> None:
@@ -32,6 +38,24 @@ class Store:
 
     def session_exists(self, token_hash: str) -> bool:
         return token_hash in self.sessions
+
+
+class TimedStore(Store):
+    def __init__(self) -> None:
+        super().__init__()
+        self.session_lifetimes: list[timedelta] = []
+
+    def create_session(
+        self, token_hash: str, *, expires_in: timedelta = timedelta(hours=12)
+    ) -> None:
+        self.session_lifetimes.append(expires_in)
+        super().create_session(token_hash, expires_in=expires_in)
+
+
+class ResettableStore(Store):
+    def replace_password_verifier_and_revoke_sessions(self, verifier: str) -> None:
+        self.verifier = verifier
+        self.sessions.clear()
 
 
 def test_first_setup_creates_verifier_but_never_stores_password() -> None:
@@ -83,3 +107,57 @@ def test_logout_revokes_only_the_selected_opaque_session() -> None:
 def test_missing_or_forged_session_is_unauthenticated(token: str | None) -> None:
     store = Store()
     assert authenticate(store, token) is False
+
+
+@pytest.mark.parametrize(
+    ("remember_browser", "expected_lifetime"),
+    [
+        (False, timedelta(hours=12)),
+        (True, timedelta(days=30)),
+    ],
+)
+def test_login_uses_the_selected_session_lifetime(
+    remember_browser: bool, expected_lifetime: timedelta
+) -> None:
+    store = TimedStore()
+    setup_password(store, "local-only-password")
+
+    login(store, "local-only-password", remember_browser=remember_browser)
+
+    assert store.session_lifetimes == [expected_lifetime]
+
+
+def test_password_reset_replaces_verifier_and_revokes_every_session() -> None:
+    store = ResettableStore()
+    setup_password(store, "old-local-password")
+    old_tokens = [
+        login(store, "old-local-password"),
+        login(store, "old-local-password"),
+    ]
+    reset_password = getattr(auth_use_cases, "reset_password", None)
+    assert callable(reset_password), "A local password-reset use case is required."
+
+    reset_password(store, "new-local-password")
+
+    assert all(not authenticate(store, token) for token in old_tokens)
+    with pytest.raises(ValueError):
+        login(store, "old-local-password")
+    assert authenticate(store, login(store, "new-local-password"))
+
+
+@pytest.mark.parametrize("invalid_password", ["", "short"])
+def test_invalid_reset_password_does_not_change_verifier_or_sessions(
+    invalid_password: str,
+) -> None:
+    store = ResettableStore()
+    setup_password(store, "old-local-password")
+    token = login(store, "old-local-password")
+    verifier = store.verifier
+    reset_password = getattr(auth_use_cases, "reset_password", None)
+    assert callable(reset_password), "A local password-reset use case is required."
+
+    with pytest.raises(ValueError):
+        reset_password(store, invalid_password)
+
+    assert store.verifier == verifier
+    assert authenticate(store, token)

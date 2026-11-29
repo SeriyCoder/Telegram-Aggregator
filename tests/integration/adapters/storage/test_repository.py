@@ -65,6 +65,80 @@ def test_sources_can_be_enabled_and_disabled(repository: Repository) -> None:
     assert repository.list_sources() == [source]
 
 
+def test_session_expiry_uses_the_requested_lifetime(repository: Repository) -> None:
+    token_hash = "synthetic-token-hash"
+
+    repository.create_session(token_hash, expires_in=timedelta(days=30))
+
+    with sqlite3.connect(repository.database) as connection:
+        row = connection.execute(
+            "SELECT expires_at, created_at FROM web_sessions WHERE token_hash = ?",
+            (token_hash,),
+        ).fetchone()
+    assert row is not None
+    expires_at = datetime.fromisoformat(row[0])
+    created_at = datetime.fromisoformat(row[1])
+    assert expires_at - created_at == timedelta(days=30)
+
+
+def test_password_reset_preserves_knowledge_data(repository: Repository) -> None:
+    source = Source("123", "example", "Example", True, True)
+    post = Post(1, "private post text", "2026-01-01T00:00:00Z")
+    repository.save_inbox_import(source, [post], "a" * 64, skipped_messages=0)
+    tag = repository.create_tag("Python", "python", None)
+    repository.create_tag_rule(tag.id, "python")
+    repository.create_filter_rule("include", "python")
+    repository.set_manual_tag("123", 1, tag.id, True)
+    repository.set_bookmark("123", 1, True)
+    repository.save_password_verifier("old-verifier")
+    repository.create_session("synthetic-session-hash")
+    before = (
+        repository.list_sources(),
+        repository.list_posts("123"),
+        repository.list_tags(),
+        repository.list_tag_rules(tag.id),
+        repository.list_filter_rules(),
+        repository.query_posts(PostQuery(bookmarked_only=True)).items,
+        repository.list_export_imports(),
+    )
+    reset = getattr(repository, "replace_password_verifier_and_revoke_sessions", None)
+    assert callable(reset), "Storage must provide an atomic local password reset."
+
+    reset("new-verifier")
+
+    assert repository.get_password_verifier() == "new-verifier"
+    assert repository.session_exists("synthetic-session-hash") is False
+    assert (
+        repository.list_sources(),
+        repository.list_posts("123"),
+        repository.list_tags(),
+        repository.list_tag_rules(tag.id),
+        repository.list_filter_rules(),
+        repository.query_posts(PostQuery(bookmarked_only=True)).items,
+        repository.list_export_imports(),
+    ) == before
+
+
+def test_password_reset_rolls_back_verifier_when_session_revocation_fails(
+    repository: Repository,
+) -> None:
+    repository.save_password_verifier("old-verifier")
+    repository.create_session("synthetic-session-hash")
+    with sqlite3.connect(repository.database) as connection:
+        connection.execute(
+            "CREATE TRIGGER reject_session_delete BEFORE DELETE ON web_sessions "
+            "BEGIN SELECT RAISE(ABORT, 'synthetic reset failure'); END"
+        )
+    reset = getattr(repository, "replace_password_verifier_and_revoke_sessions", None)
+    assert callable(reset), "Storage must provide an atomic local password reset."
+
+    with pytest.raises(sqlite3.IntegrityError):
+        reset("new-verifier")
+
+    assert repository.get_password_verifier() == "old-verifier"
+    assert repository.session_exists("synthetic-session-hash")
+
+
 def test_duplicate_batch_preserves_original_snapshot(repository: Repository) -> None:
     repository.save_source(Source("123", "public_channel", "Example", True, True))
     original = Post(1, "original", "2026-01-01T00:00:00Z")

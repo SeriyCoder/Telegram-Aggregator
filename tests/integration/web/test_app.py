@@ -1,9 +1,15 @@
 import re
+import sqlite3
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from web_helpers import csrf_token
+
+from telegram_knowledge_base.adapters.auth.passwords import hash_password
+from telegram_knowledge_base.adapters.auth.sessions import session_token_hash
+from telegram_knowledge_base.adapters.storage.repository import Repository
 
 CONTENT_ROUTES = [
     "/",
@@ -61,6 +67,53 @@ def test_wrong_password_does_not_create_a_session(client: TestClient) -> None:
     )
     assert response.status_code in {400, 401}
     assert "session" not in client.cookies
+
+
+@pytest.mark.parametrize(
+    ("remember_browser", "max_age"),
+    [(False, 12 * 60 * 60), (True, 30 * 24 * 60 * 60)],
+)
+def test_login_uses_the_selected_cookie_and_storage_lifetime(
+    client: TestClient,
+    web_database: Path,
+    remember_browser: bool,
+    max_age: int,
+) -> None:
+    repository = Repository(web_database)
+    repository.save_password_verifier(hash_password("local-only-password"))
+    login_page = client.get("/login")
+    assert "Запомнить этот браузер" in login_page.text
+    form = {
+        "password": "local-only-password",
+        "csrf_token": csrf_token(login_page.text),
+    }
+    if remember_browser:
+        form["remember_browser"] = "on"
+
+    response = client.post(
+        "/login",
+        data=form,
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code in {302, 303}
+    session_cookie = next(
+        value
+        for value in response.headers.get_list("set-cookie")
+        if value.startswith("session=")
+    )
+    assert f"Max-Age={max_age}" in session_cookie
+    token = client.cookies.get("session")
+    assert token is not None
+    with sqlite3.connect(web_database) as connection:
+        row = connection.execute(
+            "SELECT expires_at, created_at FROM web_sessions WHERE token_hash = ?",
+            (session_token_hash(token),),
+        ).fetchone()
+    assert row is not None
+    assert datetime.fromisoformat(row[0]) - datetime.fromisoformat(row[1]) == (
+        timedelta(seconds=max_age)
+    )
 
 
 def test_feed_search_and_pagination_show_only_saved_posts(client: TestClient) -> None:

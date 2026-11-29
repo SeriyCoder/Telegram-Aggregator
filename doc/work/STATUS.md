@@ -21,3 +21,4 @@
 | 2026-11-23 | MVP-04 | Защищённый локальный браузерный интерфейс | `doc/work/archive/phase-1/MVP-04-memo.md`, `MVP-04-test-plan.md` |
 | 2026-11-28 | FUTURE-04 | Локальная контекстная система тегов | `doc/work/archive/phase-1/FUTURE-04-memo.md`, `FUTURE-04-test-plan.md` |
 | 2026-11-29 | FUTURE-12 | Папка входящих экспортов Telegram Desktop | `doc/work/archive/phase-1/FUTURE-12-memo.md`, `FUTURE-12-test-plan.md` |
+| 2026-11-29 | FUTURE-07 | Удобный вход на доверенном компьютере | `doc/work/archive/phase-1/FUTURE-07-memo.md`, `FUTURE-07-test-plan.md` |

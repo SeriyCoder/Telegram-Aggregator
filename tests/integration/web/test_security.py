@@ -11,6 +11,7 @@ def test_content_routes_do_not_serve_database_or_source_paths(
         "/knowledge.sqlite3",
         "/../pyproject.toml",
         "/static/../result.json",
+        "/scripts/reset_password.cmd",
         "/%2e%2e/%2e%2e/pyproject.toml",
     ):
         response = client.get(path)

@@ -1197,9 +1197,11 @@ class Repository:
             ).fetchone()
         return str(row[0]) if row is not None else None
 
-    def create_session(self, token_hash: str) -> None:
+    def create_session(
+        self, token_hash: str, *, expires_in: timedelta = timedelta(hours=12)
+    ) -> None:
         now = datetime.now(UTC)
-        expires = now + timedelta(hours=12)
+        expires = now + expires_in
         with self._connection() as connection, connection:
             connection.execute(
                 "DELETE FROM web_sessions WHERE expires_at <= ?",
@@ -1214,6 +1216,17 @@ class Repository:
                     now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 ),
             )
+
+    def replace_password_verifier_and_revoke_sessions(self, verifier: str) -> None:
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connection() as connection, connection:
+            cursor = connection.execute(
+                "UPDATE web_auth SET verifier = ?, updated_at = ? WHERE id = 1",
+                (verifier, now),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("The local password is not configured.")
+            connection.execute("DELETE FROM web_sessions")
 
     def delete_session(self, token_hash: str) -> None:
         with self._connection() as connection, connection:
