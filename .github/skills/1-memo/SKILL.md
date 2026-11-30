@@ -1,6 +1,7 @@
 ---
 name: 1-memo
 description: 'Step 1 of the working contour: write a design memo for one backlog item, no code. Use when the user runs /1-memo <ITEM-ID>.'
+disable-model-invocation: true
 ---
 
 # 1-memo

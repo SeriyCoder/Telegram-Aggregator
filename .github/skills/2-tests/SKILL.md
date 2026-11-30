@@ -1,6 +1,7 @@
 ---
 name: 2-tests
 description: 'Step 2 of the working contour: write the test plan and real failing tests for the approved memo. Use when the user runs /2-tests.'
+disable-model-invocation: true
 ---
 
 # 2-tests

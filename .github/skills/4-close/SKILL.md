@@ -1,6 +1,7 @@
 ---
 name: 4-close
 description: 'Step 4 of the working contour: gate on a green suite, tick the backlog, sync docs and archive the memo. Use when the user runs /4-close.'
+disable-model-invocation: true
 ---
 
 # 4-close

@@ -1,6 +1,7 @@
 ---
 name: 3-implement
 description: 'Step 3 of the working contour: implement the approved memo until the suite is green. Use when the user runs /3-implement.'
+disable-model-invocation: true
 ---
 
 # 3-implement

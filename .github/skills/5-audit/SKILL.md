@@ -1,6 +1,7 @@
 ---
 name: 5-audit
 description: 'Step 5 of the working contour: audit backlog, docs and domain-risk coverage for drift. Use when the user runs /5-audit.'
+disable-model-invocation: true
 ---
 
 # 5-audit
