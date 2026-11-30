@@ -73,6 +73,19 @@ class InboxImportReport:
 
 
 @dataclass(frozen=True, slots=True)
+class HashtagBackfillSourceResult:
+    source_id: str
+    new_tags: int = 0
+    new_assignments: int = 0
+    error_category: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HashtagBackfillReport:
+    sources: tuple[HashtagBackfillSourceResult, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ExportImportRecord:
     source_title: str
     new_posts: int
@@ -164,6 +177,7 @@ class PostRecord:
     manual_tag_ids: frozenset[int] = frozenset()
     bookmarked: bool = False
     tag_origins: tuple[EffectiveTag, ...] = ()
+    blocked_hashtags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

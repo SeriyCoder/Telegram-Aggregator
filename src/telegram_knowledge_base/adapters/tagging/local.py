@@ -14,7 +14,7 @@ from telegram_knowledge_base.domain.tagging import (
 )
 
 _WORDS = re.compile(r"[^\W_]+", flags=re.UNICODE)
-_URLS = re.compile(r"(?:https?://|www\.)\S+", flags=re.IGNORECASE)
+_URLS = re.compile(r"(?:https?://|www\.|t\.me/)\S+", flags=re.IGNORECASE)
 _IGNORED_PHRASES = frozenset(
     {
         "самом деле",

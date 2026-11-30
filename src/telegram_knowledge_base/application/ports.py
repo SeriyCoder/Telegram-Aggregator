@@ -1,6 +1,6 @@
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Literal, Protocol
 
 from telegram_knowledge_base.domain.models import (
     FilterRule,
@@ -183,6 +183,22 @@ class TaggingStore(Protocol):
 
     def set_context_tag_blocked(
         self, source_id: str, message_id: int, tag_id: int, blocked: bool
+    ) -> None: ...
+
+
+class HashtagProcessingFailure(Exception):
+    def __init__(
+        self, category: Literal["source_unavailable", "storage_error"]
+    ) -> None:
+        self.category = category
+        super().__init__(category)
+
+
+class HashtagStore(Protocol):
+    def process_saved_hashtags_for_source(self, source_id: str) -> tuple[int, int]: ...
+
+    def set_hashtag_blocked(
+        self, source_id: str, message_id: int, tag_key: str, blocked: bool
     ) -> None: ...
 
 

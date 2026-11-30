@@ -1,3 +1,5 @@
+import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -7,6 +9,56 @@ class TagOrigin(StrEnum):
     MANUAL = "manual"
     RULE = "rule"
     CONTEXT = "context"
+    HASHTAG = "hashtag"
+
+
+_HASHTAG_URLS = re.compile(r"(?:https?://|www\.|t\.me/)\S+", re.IGNORECASE)
+
+
+def extract_hashtags(text: str) -> tuple[str, ...]:
+    url_spans = [match.span() for match in _HASHTAG_URLS.finditer(text)]
+    hashtags: list[str] = []
+    seen: set[str] = set()
+    span_index = 0
+
+    for match in re.finditer("#", text):
+        start = match.start()
+        while span_index < len(url_spans) and url_spans[span_index][1] <= start:
+            span_index += 1
+        if span_index < len(url_spans) and url_spans[span_index][0] <= start:
+            continue
+        if start > 0 and (
+            _is_hashtag_character(text[start - 1]) or text[start - 1] == "#"
+        ):
+            continue
+
+        end = start + 1
+        while end < len(text) and _is_hashtag_character(text[end]):
+            end += 1
+        name = text[start + 1 : end]
+        if not name or not any(_is_hashtag_alphanumeric(char) for char in name):
+            continue
+        if len(name) > 64:
+            continue
+
+        key = normalize_hashtag_key(name)
+        if key not in seen:
+            hashtags.append(name)
+            seen.add(key)
+
+    return tuple(hashtags)
+
+
+def normalize_hashtag_key(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
+def _is_hashtag_character(character: str) -> bool:
+    return character == "_" or unicodedata.category(character)[0] in {"L", "M", "N"}
+
+
+def _is_hashtag_alphanumeric(character: str) -> bool:
+    return unicodedata.category(character)[0] in {"L", "N"}
 
 
 @dataclass(frozen=True, slots=True)

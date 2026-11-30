@@ -1,6 +1,17 @@
-from telegram_knowledge_base.application.ports import TaggingEngine, TaggingStore
+from telegram_knowledge_base.application.ports import (
+    HashtagProcessingFailure,
+    HashtagStore,
+    TaggingEngine,
+    TaggingStore,
+)
 from telegram_knowledge_base.domain.filtering import normalize_phrase, normalize_tag_key
-from telegram_knowledge_base.domain.models import Tag, TaggingRun, TagSuggestion
+from telegram_knowledge_base.domain.models import (
+    HashtagBackfillReport,
+    HashtagBackfillSourceResult,
+    Tag,
+    TaggingRun,
+    TagSuggestion,
+)
 from telegram_knowledge_base.domain.tagging import (
     TagAssignment,
     TagSuggestionCandidate,
@@ -59,6 +70,53 @@ def analyze_source_tags(
         preview,
         minimum_suggestion_coverage,
     )
+
+
+def process_saved_hashtags(
+    store: HashtagStore, source_ids: list[str]
+) -> HashtagBackfillReport:
+    selected_sources = list(dict.fromkeys(source_ids))
+    if not selected_sources:
+        raise ValueError("Select at least one source.")
+    if any(not source_id.strip() for source_id in selected_sources):
+        raise ValueError("The source identifier is invalid.")
+
+    results: list[HashtagBackfillSourceResult] = []
+    for source_id in selected_sources:
+        try:
+            new_tags, new_assignments = store.process_saved_hashtags_for_source(
+                source_id
+            )
+        except HashtagProcessingFailure as error:
+            results.append(
+                HashtagBackfillSourceResult(
+                    source_id=source_id,
+                    error_category=error.category,
+                )
+            )
+        else:
+            results.append(
+                HashtagBackfillSourceResult(
+                    source_id=source_id,
+                    new_tags=new_tags,
+                    new_assignments=new_assignments,
+                )
+            )
+    return HashtagBackfillReport(tuple(results))
+
+
+def set_hashtag_blocked(
+    store: HashtagStore,
+    source_id: str,
+    message_id: int,
+    tag_key: str,
+    blocked: bool,
+) -> None:
+    if not source_id.strip():
+        raise ValueError("The source identifier is invalid.")
+    _positive(message_id, "message")
+    key = normalize_tag_key(tag_key)
+    store.set_hashtag_blocked(source_id, message_id, key, blocked)
 
 
 def approve_tag_suggestion(

@@ -23,8 +23,9 @@ hard rules from the Domain Risk section of `workflow.instructions.md`.
 
 ## Convention Compliance
 
-Layering, forbidden patterns, contour files consistent with each other, skill
-entry points that only point at their prompts.
+Layering, forbidden patterns, contour files consistent with each other, and
+complete step skills with `disable-model-invocation: true` and no legacy prompt
+duplicates.
 
 ## Findings
 

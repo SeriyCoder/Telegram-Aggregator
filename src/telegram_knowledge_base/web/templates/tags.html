@@ -117,6 +117,44 @@
   </form>
 </section>
 {% else %}
+<section class="panel hashtag-backfill" id="hashtag-backfill">
+  <div class="section-heading">
+    <div>
+      <p class="eyebrow">Обработка сохранённых постов</p>
+      <h2>Найти хештеги в сохранённых постах</h2>
+    </div>
+    <details class="help-panel">
+      <summary>Как работает обработка хештегов?</summary>
+      <p>Новые публикации получают назначения хештегов при импорте. Эта кнопка отдельно обрабатывает уже сохранённые посты выбранных источников; файлы экспорта и Telegram не используются.</p>
+      <p>Каждый источник обрабатывается в своей транзакции. Результат показывает только число новых тегов и назначений; при ошибке одного источника остальные продолжают обрабатываться.</p>
+      <p>Хештег автора — буквальная причина, а не оценка смысла. Существующие имена и цвета тегов не меняются. Повторный запуск безопасен и учитывает блокировки в ленте.</p>
+    </details>
+  </div>
+  {% if hashtag_report %}
+  <div class="hashtag-report" role="status" aria-live="polite">
+    <h3>Результат обработки</h3>
+    <ul>
+      {% for result in hashtag_report.sources %}
+      <li>
+        Источник {{ result.source_id }}:
+        {% if result.error_category == "source_unavailable" %}
+        источник недоступен;
+        {% elif result.error_category == "storage_error" %}
+        обработку не удалось завершить;
+        {% else %}
+        создано тегов: {{ result.new_tags }}, назначений: {{ result.new_assignments }};
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  <form class="analysis-form" method="post" action="/tagging/hashtags">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ source_fields() }}
+    <button type="submit" {% if not sources %}disabled{% endif %}>Найти хештеги в сохранённых постах</button>
+  </form>
+</section>
 <section class="panel tags-workshop" id="assignments">
   <div class="section-heading">
     <div>

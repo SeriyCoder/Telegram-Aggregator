@@ -117,7 +117,7 @@ def test_version_seven_database_migrates_import_journal_without_losing_posts(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
         assert connection.execute("SELECT text FROM posts").fetchall() == [
             ("preserved",)
         ]
@@ -186,7 +186,7 @@ def test_version_two_database_backfills_search_and_knowledge_schema(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
         tables = {
             row[0]
             for row in connection.execute(
@@ -312,7 +312,7 @@ def test_version_three_database_adds_web_auth_without_losing_knowledge(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (8,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (9,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -369,7 +369,7 @@ def test_version_four_database_migrates_manual_tags_to_context_schema(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (8,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (9,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -441,7 +441,7 @@ def test_version_six_preserves_suggestions_and_assignment_preview(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (8,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (9,)
         assert connection.execute(
             "SELECT analysis_target FROM tagging_runs WHERE id = 1"
         ).fetchone() == ("combined",)
@@ -450,3 +450,71 @@ def test_version_six_preserves_suggestions_and_assignment_preview(
         "python data"
     )
     assert [preview.message_id for preview in repository.list_tag_previews(1)] == [1]
+
+
+def test_version_eight_migration_preserves_assignments_and_blocks(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.domain.models import PostQuery
+
+    database = tmp_path / "knowledge.sqlite3"
+    migrations = (
+        Path(__file__).resolve().parents[4]
+        / "src"
+        / "telegram_knowledge_base"
+        / "adapters"
+        / "storage"
+        / "migrations"
+    )
+    with sqlite3.connect(database) as connection:
+        for migration in sorted(migrations.glob("000*.sql")):
+            if int(migration.name[:4]) <= 8:
+                connection.executescript(migration.read_text(encoding="utf-8"))
+        connection.execute("PRAGMA user_version = 8")
+        connection.execute(
+            "INSERT INTO sources (id, telegram_id, title) "
+            "VALUES (1, '123', 'Synthetic')"
+        )
+        connection.executemany(
+            "INSERT INTO posts (source_id, message_id, text, published_at) "
+            "VALUES (1, ?, ?, '2026-01-01T00:00:00Z')",
+            [(1, "preserved post"), (2, "blocked post")],
+        )
+        connection.execute(
+            "INSERT INTO tags (id, name, key, color) "
+            "VALUES (1, 'Python', 'python', '#3572A5')"
+        )
+        connection.executemany(
+            "INSERT INTO tag_assignments "
+            "(source_id, message_id, tag_id, origin, created_at) "
+            "VALUES (1, 1, 1, ?, '2026-01-01T00:00:00Z')",
+            [("manual",), ("context",)],
+        )
+        connection.execute(
+            "INSERT INTO tag_review_overrides "
+            "(source_id, message_id, tag_id, blocked, created_at) "
+            "VALUES (1, 2, 1, 1, '2026-01-01T00:00:00Z')"
+        )
+        assert connection.execute(
+            "SELECT origin FROM tag_assignments ORDER BY origin"
+        ).fetchall() == [("context",), ("manual",)]
+        assert connection.execute(
+            "SELECT message_id, blocked FROM tag_review_overrides"
+        ).fetchall() == [(2, 1)]
+
+    initialize_database(database)
+
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (9,)
+        assert connection.execute(
+            "SELECT origin FROM tag_assignments ORDER BY origin"
+        ).fetchall() == [("context",), ("manual",)]
+        assert connection.execute(
+            "SELECT blocked FROM tag_review_overrides"
+        ).fetchall() == [(1,)]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert Repository(database).query_posts(PostQuery(text="preserved post")).items[
+        0
+    ].post.text == ("preserved post")

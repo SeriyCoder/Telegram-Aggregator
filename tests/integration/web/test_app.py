@@ -807,3 +807,56 @@ def test_logout_revokes_cookie_and_returns_to_login(client: TestClient) -> None:
     assert logout.status_code in {302, 303}
     assert logout.headers["location"] == "/login"
     assert client.get("/", follow_redirects=False).status_code in {302, 303}
+
+
+def test_selected_hashtag_backfill_adds_a_separate_assignment_reason(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import PostQuery, Source
+    from telegram_knowledge_base.domain.tagging import TagOrigin
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    repository = Repository(web_database)
+    repository.save_import(
+        Source("900011", None, "Synthetic", True, True),
+        [],
+    )
+    with sqlite3.connect(web_database) as connection:
+        connection.execute(
+            "INSERT INTO posts (source_id, message_id, text, published_at) "
+            "SELECT id, 1, ?, ? FROM sources WHERE telegram_id = ?",
+            ("Private marker #Python", "2026-01-01T00:00:00Z", "900011"),
+        )
+    tag = repository.create_tag("Python", "python", "#3572A5")
+    repository.set_manual_tag("900011", 1, tag.id, True)
+    page = client.get("/tags?view=assignments")
+    response = client.post(
+        "/tagging/hashtags",
+        data={
+            "source_ids": ["900011"],
+            "csrf_token": csrf_token(page.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    record = repository.query_posts(PostQuery(source_id="900011")).items[0]
+
+    assert response.status_code == 200
+    assert "создано тегов: 0, назначений: 1" in response.text
+    assert 'name="source_ids" value="900011" checked' in response.text
+    assert record.tags == (tag,)
+    assert record.tag_origins[0].origins == {
+        TagOrigin.MANUAL,
+        TagOrigin.HASHTAG,
+    }

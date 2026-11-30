@@ -740,6 +740,192 @@ def test_selected_suggestions_are_approved_atomically_with_one_color(
     ]
 
 
+def test_import_reuses_alias_and_deduplicates_casefolded_hashtags(
+    repository: Repository,
+) -> None:
+    source = Source("123", None, "Synthetic", True, True)
+    tag = repository.create_tag("Python", "python", "#3572A5")
+    with sqlite3.connect(repository.database) as connection:
+        connection.execute(
+            "INSERT INTO tag_aliases (tag_id, name, key) VALUES (?, ?, ?)",
+            (tag.id, "Py", "py"),
+        )
+
+    assert (
+        repository.save_import(
+            source,
+            [Post(1, "Notes #Py #py #Python", "2026-01-01T00:00:00Z")],
+        )
+        == 1
+    )
+    repository.set_manual_tag("123", 1, tag.id, True)
+    record = repository.query_posts(PostQuery(source_id="123")).items[0]
+
+    assert record.tags == (tag,)
+    assert record.tags[0].color == "#3572A5"
+    assert len(record.tag_origins) == 1
+    assert record.tag_origins[0].origins == {
+        TagOrigin.MANUAL,
+        TagOrigin.HASHTAG,
+    }
+
+
+def test_import_rolls_back_posts_and_tags_when_hashtag_assignment_fails(
+    repository: Repository,
+) -> None:
+    with sqlite3.connect(repository.database) as connection:
+        connection.execute(
+            "CREATE TRIGGER reject_hashtag_assignment "
+            "BEFORE INSERT ON tag_assignments WHEN NEW.origin = 'hashtag' "
+            "BEGIN SELECT RAISE(ABORT, 'synthetic assignment failure'); END"
+        )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        repository.save_import(
+            Source("123", None, "Synthetic", True, True),
+            [Post(1, "Notes #Python", "2026-01-01T00:00:00Z")],
+        )
+
+    assert repository.list_posts("123") == []
+    assert repository.list_tags() == []
+
+
+def test_import_processes_the_maximum_collection_batch_without_losing_posts(
+    repository: Repository,
+) -> None:
+    posts = [
+        Post(index, f"Topic #{index}", "2026-01-01T00:00:00Z")
+        for index in range(1, 501)
+    ]
+
+    assert (
+        repository.save_import(
+            Source("123", None, "Synthetic", True, True),
+            posts,
+        )
+        == 500
+    )
+    page = repository.query_posts(PostQuery(source_id="123", limit=500))
+
+    assert len(page.items) == 500
+    assert [record.post.message_id for record in page.items] == list(range(1, 501))
+    assert all(
+        len(record.tags) == 1 and record.tag_origins[0].origins == {TagOrigin.HASHTAG}
+        for record in page.items
+    )
+
+
+def test_blocking_hashtag_preserves_other_origins_and_can_be_reversed(
+    repository: Repository,
+) -> None:
+    source = Source("123", None, "Synthetic", True, True)
+    tag = repository.create_tag("Python", "python", None)
+    with sqlite3.connect(repository.database) as connection:
+        connection.execute(
+            "INSERT INTO tag_aliases (tag_id, name, key) VALUES (?, ?, ?)",
+            (tag.id, "Py", "py"),
+        )
+    repository.save_import(
+        source,
+        [Post(1, "Private note #Py #Python", "2026-01-01T00:00:00Z")],
+    )
+    repository.set_manual_tag("123", 1, tag.id, True)
+    repository.create_tag_rule(tag.id, "Private note")
+    run = repository.save_tagging_analysis(
+        "123",
+        "synthetic-engine",
+        0.9,
+        None,
+        [TagAssignment("123", 1, tag.id, TagOrigin.CONTEXT, 0.95)],
+    )
+    repository.apply_tagging_run(run.id)
+
+    block = getattr(repository, "set_hashtag_blocked", None)
+    assert callable(block), "Storage must support reversible hashtag blocks."
+    block("123", 1, "py", True)
+    blocked = repository.query_posts(PostQuery(source_id="123")).items[0]
+
+    assert blocked.tags == (tag,)
+    assert blocked.tag_origins[0].origins == {
+        TagOrigin.MANUAL,
+        TagOrigin.RULE,
+        TagOrigin.CONTEXT,
+    }
+
+    block("123", 1, "py", False)
+    restored = repository.query_posts(PostQuery(source_id="123")).items[0]
+
+    assert restored.tag_origins[0].origins == {
+        TagOrigin.MANUAL,
+        TagOrigin.RULE,
+        TagOrigin.CONTEXT,
+        TagOrigin.HASHTAG,
+    }
+
+
+def test_backfill_rolls_back_all_changes_for_a_failed_source(
+    repository: Repository,
+) -> None:
+    from telegram_knowledge_base.application.ports import HashtagProcessingFailure
+
+    source = Source("123", None, "Synthetic", True, True)
+    repository.save_import(source, [])
+    with sqlite3.connect(repository.database) as connection:
+        connection.executemany(
+            "INSERT INTO posts (source_id, message_id, text, published_at) "
+            "SELECT id, ?, ?, ? FROM sources WHERE telegram_id = ?",
+            [
+                (1, "#First", "2026-01-01T00:00:00Z", "123"),
+                (2, "#Second", "2026-01-02T00:00:00Z", "123"),
+            ],
+        )
+        connection.execute(
+            "CREATE TRIGGER reject_second_hashtag "
+            "BEFORE INSERT ON tag_assignments "
+            "WHEN NEW.origin = 'hashtag' AND NEW.message_id = 2 "
+            "BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END"
+        )
+
+    with pytest.raises(HashtagProcessingFailure) as error:
+        repository.process_saved_hashtags_for_source("123")
+
+    assert error.value.category == "storage_error"
+    assert repository.list_tags() == []
+    records = repository.query_posts(PostQuery(source_id="123")).items
+    assert all(not record.tag_origins for record in records)
+
+
+def test_hashtag_blocks_survive_tag_deletion_and_recreation(
+    repository: Repository,
+) -> None:
+    source = Source("123", None, "Synthetic", True, True)
+    tag = repository.create_tag("Python", "python", None)
+    with sqlite3.connect(repository.database) as connection:
+        connection.execute(
+            "INSERT INTO tag_aliases (tag_id, name, key) VALUES (?, ?, ?)",
+            (tag.id, "Py", "py"),
+        )
+    repository.save_import(
+        source,
+        [Post(1, "Notes #Py #Python", "2026-01-01T00:00:00Z")],
+    )
+    repository.set_hashtag_blocked("123", 1, "py", True)
+    repository.delete_tag(tag.id)
+    recreated = repository.create_tag("Python", "python", None)
+    with sqlite3.connect(repository.database) as connection:
+        connection.execute(
+            "INSERT INTO tag_aliases (tag_id, name, key) VALUES (?, ?, ?)",
+            (recreated.id, "Py", "py"),
+        )
+
+    assert repository.process_saved_hashtags_for_source("123") == (0, 0)
+    record = repository.query_posts(PostQuery(source_id="123")).items[0]
+
+    assert record.tags == ()
+    assert record.tag_origins == ()
+    assert record.blocked_hashtags == ("py", "python")
+
+
 def test_account_lock_excludes_another_process_and_is_released(tmp_path: Path) -> None:
     lock_path = tmp_path / "account.lock"
     environment = os.environ.copy()

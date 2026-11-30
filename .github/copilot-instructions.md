@@ -40,8 +40,7 @@ MVP-04 запускается только на localhost через `scripts/st
 | `doc/work/active/` | You are continuing the item in flight |
 | `doc/work/archive/` | You need the reasoning behind a closed item |
 | `doc/work/audits/` | You need past drift findings |
-| `.github/prompts/` | You are running a loop step — the step definitions |
-| `.github/skills/` | A step command must appear in a chat that lists skills |
+| `.github/skills/` | You are running a loop step — complete step definitions and `/` commands |
 | `.github/instructions/` | You need path-scoped rules |
 | `src/telegram_knowledge_base/` | You are changing application layers: domain, use cases, adapters or web |
 | `src/telegram_knowledge_base/adapters/tagging/` | You are changing the local offline contextual tag engine |

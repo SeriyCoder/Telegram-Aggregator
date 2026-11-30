@@ -221,3 +221,20 @@ def test_url_only_and_link_with_short_caption_are_not_tagged() -> None:
         [TagProfile(7, "Python", ("Python",), (), ())],
     )
     assert {assignment.message_id for assignment in assignments} == {3}
+
+
+def test_t_me_link_only_posts_are_excluded_from_tagging() -> None:
+    posts = [
+        TaggingPost("9001", 1, "t.me/python_data"),
+        TaggingPost("9001", 2, "t.me/python"),
+    ]
+    engine = LocalTaggingEngine()
+
+    assert engine.suggest_tags(posts, []) == []
+    assert (
+        engine.assign_tags(
+            posts,
+            [TagProfile(7, "Python", ("Python",), (), ())],
+        )
+        == []
+    )

@@ -61,12 +61,24 @@
         <span class="tag-chip-group">
           <a href="/?tags={{ tag.key }}" class="tag-chip">{{ tag.name }}</a>
           {% for effective in record.tag_origins if effective.tag_id == tag.id %}
+          {% if "hashtag" in effective.origins %}
+          <span class="tag-origin-badge hashtag-origin">Хештег автора</span>
+          {% endif %}
           <details class="provenance">
             <summary>Причины</summary>
             <span class="muted">
-              {% for origin in effective.origins %}{{ origin.value }}{% if not loop.last %}, {% endif %}{% endfor %}
+              {% for origin in effective.origins %}
+              {% if origin.value == "hashtag" %}Хештег автора{% elif origin.value == "manual" %}Вручную{% elif origin.value == "rule" %}Буквальное правило{% elif origin.value == "context" %}Контекстное назначение{% else %}{{ origin.value }}{% endif %}{% if not loop.last %}, {% endif %}
+              {% endfor %}
               {% if effective.confidence is not none %} · {{ "%.0f"|format(effective.confidence * 100) }}%{% endif %}
             </span>
+            {% if "hashtag" in effective.origins %}
+            <form class="inline-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/tags/hashtag-block">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="tag_key" value="{{ tag.key }}">
+              <button type="submit" class="danger">Удалить и заблокировать хештег для этого поста</button>
+            </form>
+            {% endif %}
             {% if "context" in effective.origins %}
             <form class="inline-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/tags/{{ tag.id }}/block">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -80,6 +92,23 @@
         <span class="muted">Без тега</span>
         {% endfor %}
       </div>
+      {% if record.blocked_hashtags %}
+      <details class="blocked-hashtags">
+        <summary>Заблокированные хештеги: {{ record.blocked_hashtags | length }}</summary>
+        <ul>
+          {% for blocked_hashtag in record.blocked_hashtags %}
+          <li>
+            <span>#{{ blocked_hashtag }}</span>
+            <form class="inline-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/tags/hashtag-unblock">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="tag_key" value="{{ blocked_hashtag }}">
+              <button type="submit" class="secondary">Снять блокировку</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
       <form class="inline-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/tag">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input name="tag_name" list="tag-options" aria-label="Тег для публикации" placeholder="Выбрать или создать тег" required>

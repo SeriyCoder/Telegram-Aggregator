@@ -202,3 +202,80 @@ def test_routes_do_not_load_telegram_client(client: TestClient) -> None:
         or name.startswith("telegram_knowledge_base.adapters.telegram.")
         for name in loaded
     )
+
+
+def test_hashtag_backfill_requires_authentication(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    before = Repository(web_database).count_posts()
+
+    response = client.post(
+        "/tagging/hashtags",
+        data={"source_ids": ["1001"]},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] in {"/login", "/setup"}
+    assert Repository(web_database).count_posts() == before
+    for path in (
+        "/posts/1001/1/tags/hashtag-block",
+        "/posts/1001/1/tags/hashtag-unblock",
+    ):
+        response = client.post(
+            path,
+            data={"tag_key": "private-marker"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] in {"/login", "/setup"}
+
+
+def test_hashtag_backfill_requires_csrf_and_loopback_origin_without_echoing_content(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, PostQuery, Source
+
+    private_marker = "SyntheticPrivateHashtag"
+    repository = Repository(web_database)
+    repository.save_import(
+        Source("900012", None, "Synthetic", True, True),
+        [Post(1, f"Private content #{private_marker}", "2026-01-01T00:00:00Z")],
+    )
+    origins_before = (
+        repository.query_posts(PostQuery(source_id="900012")).items[0].tag_origins
+    )
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    page = client.get("/tags?view=assignments")
+    token = csrf_token(page.text)
+    missing_token = client.post(
+        "/tagging/hashtags",
+        data={"source_ids": ["900012"]},
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=False,
+    )
+    foreign_origin = client.post(
+        "/tagging/hashtags",
+        data={"source_ids": ["900012"], "csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+        follow_redirects=False,
+    )
+
+    assert missing_token.status_code in {400, 403}
+    assert foreign_origin.status_code in {400, 403}
+    assert private_marker not in missing_token.text + foreign_origin.text
+    record = repository.query_posts(PostQuery(source_id="900012")).items[0]
+    assert record.tag_origins == origins_before

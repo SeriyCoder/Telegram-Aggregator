@@ -45,8 +45,8 @@ presentation-only styling that do not alter access, data or behavior.
   verify unauthenticated requests cannot read it.
 - Keep session files and secrets outside tracked source and redact them from
   logs, errors and rendered responses.
-- The MVP listens only on the configured LAN interface; no tunnel or public
-  endpoint is enabled by default.
+- The MVP listens only on the loopback address `127.0.0.1`; LAN binding, a
+  tunnel or a public endpoint is not enabled by default.
 - Respect Telegram-provided wait periods. Never evade a limit by rotating IPs,
   restarting sessions or issuing concurrent retries.
 
@@ -76,10 +76,8 @@ a red suite, missing privacy and credential safety tests, or an unapproved memo.
 
 These files are the process itself:
 
-- `.github/prompts/<N>-<step>.prompt.md` — the step logic, defined once
-- `.github/skills/<N>-<step>/SKILL.md` — thin `/` entry points for chats that
-  list skills rather than prompt files; they only point at the prompts and must
-  never restate step logic
+- `.github/skills/<N>-<step>/SKILL.md` — the complete step definition and `/`
+  entry point; each keeps `disable-model-invocation: true`
 - `.github/instructions/*.instructions.md`
 - `.github/copilot-instructions.md`
 - `doc/work/README.md`, `doc/work/STATUS.md` field names
@@ -87,7 +85,8 @@ These files are the process itself:
 
 Edit them **directly** — no memo, no tests, no close step. Record each edit as a
 `CONTOUR-*` backlog item; the next review verifies the contour still holds
-together. A process cannot validate a change to itself.
+together. Legacy `.github/prompts/<N>-<step>.prompt.md` files must not remain
+alongside the skills. A process cannot validate a change to itself.
 
 ## Conventions
 

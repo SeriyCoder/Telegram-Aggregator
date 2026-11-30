@@ -49,3 +49,35 @@ def test_context_preview_accepts_threshold_and_deduplicates_maximum_batch() -> N
     assert preview_context_assignments(
         repeated, minimum_confidence=0.8, blocked=frozenset()
     ) == (threshold_match,)
+
+
+def test_hashtag_extraction_ignores_empty_and_invalid_tokens() -> None:
+    import telegram_knowledge_base.domain.tagging as tagging
+
+    extract = getattr(tagging, "extract_hashtags", None)
+    assert callable(extract), "The domain must expose local hashtag extraction."
+
+    longest = "x" * 64
+    too_long = "y" * 65
+    text = (
+        f"#Новости, #topic_2 #A1 #{longest} #{too_long} "
+        "https://example.org/#url-fragment x#embedded #_"
+    )
+
+    assert extract("") == ()
+    assert extract(text) == ("Новости", "topic_2", "A1", longest)
+
+
+def test_hashtag_origin_keeps_manual_origin_when_effective_tags_are_merged() -> None:
+    hashtag = getattr(TagOrigin, "HASHTAG", None)
+    assert hashtag is not None, "Hashtag provenance must be a distinct tag origin."
+
+    merged = merge_effective_tags(
+        [
+            TagAssignment("1001", 1, 7, TagOrigin.MANUAL),
+            TagAssignment("1001", 1, 7, hashtag),
+        ]
+    )
+
+    assert len(merged) == 1
+    assert {origin.value for origin in merged[0].origins} == {"manual", "hashtag"}

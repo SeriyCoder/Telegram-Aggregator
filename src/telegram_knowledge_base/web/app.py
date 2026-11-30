@@ -42,9 +42,11 @@ from telegram_knowledge_base.application.tagging import (
     approve_tag_suggestion,
     approve_tag_suggestions,
     normalize_color,
+    process_saved_hashtags,
     reject_tag_suggestion,
     reject_tag_suggestions,
     set_context_tag_blocked,
+    set_hashtag_blocked,
 )
 from telegram_knowledge_base.config.settings import Settings, load_settings
 from telegram_knowledge_base.domain.models import TaggingRun
@@ -76,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = current
     app.state.last_inbox_report = None
     app.state.inbox_import_busy = False
+    app.state.last_hashtag_report = None
     app.state.tagging_engine = LocalTaggingEngine()
     templates = Jinja2Templates(directory=str(_PACKAGE / "templates"))
     app.mount(
@@ -269,6 +272,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         set_context_tag_blocked(store, source_id, message_id, tag_id, True)
         return RedirectResponse("/", status_code=303)
 
+    @app.post("/posts/{source_id}/{message_id}/tags/hashtag-block")
+    def block_hashtag_post(
+        source_id: str,
+        message_id: int,
+        request: Request,
+        tag_key: str = Form(),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            set_hashtag_blocked(store, source_id, message_id, tag_key, True)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Invalid hashtag block."
+            ) from None
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/posts/{source_id}/{message_id}/tags/hashtag-unblock")
+    def unblock_hashtag_post(
+        source_id: str,
+        message_id: int,
+        request: Request,
+        tag_key: str = Form(),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            set_hashtag_blocked(store, source_id, message_id, tag_key, False)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Invalid hashtag block."
+            ) from None
+        return RedirectResponse("/", status_code=303)
+
     @app.get("/tags", response_class=HTMLResponse)
     def tags_get(
         request: Request, store: Repository = Depends(authenticated)
@@ -278,6 +317,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         view = request.query_params.get("view", "all")
         if view not in {"all", "mine", "suggestions", "rejected", "assignments"}:
             view = "all"
+        hashtag_report = None
+        if (
+            view == "assignments"
+            and request.query_params.get("hashtags") == "processed"
+        ):
+            hashtag_report = app.state.last_hashtag_report
+            app.state.last_hashtag_report = None
         selected_sources = request.query_params.getlist("source")
         if not selected_sources and len(sources) == 1:
             selected_sources = [sources[0].telegram_id]
@@ -373,9 +419,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "minimum_confidence": minimum_confidence,
                 "minimum_suggestion_coverage": minimum_suggestion_coverage,
                 "needs_reanalysis": needs_reanalysis,
+                "hashtag_report": hashtag_report,
                 "rules_open": view == "assignments"
                 and request.query_params.get("rules") == "open",
             },
+        )
+
+    @app.post("/tagging/hashtags")
+    def tagging_hashtags(
+        request: Request,
+        source_ids: list[str] | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        selected_sources = list(dict.fromkeys(source_ids or []))
+        try:
+            report = process_saved_hashtags(store, selected_sources)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Select at least one source."
+            ) from None
+        app.state.last_hashtag_report = report
+        return RedirectResponse(
+            _tag_catalog_url("assignments", selected_sources) + "&hashtags=processed",
+            status_code=303,
         )
 
     @app.post("/tags")

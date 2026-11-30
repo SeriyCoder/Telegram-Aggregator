@@ -24,11 +24,14 @@ Specification: [doc/spec/telegram-knowledge-base.md](spec/telegram-knowledge-bas
   хранения, аутентификации и сети RED и privacy-тесты обязательны (изменено напрямую 2026-11-29: memo/test-plan templates, prompts
   1–4, `tests.instructions.md`, `workflow.instructions.md`, `doc/work/README.md`;
   в project brief добавлена цель продукта — Windows-компьютер без мобильной части)
-- [ ] CONTOUR-05 Проверить на следующем `/5-audit`, что `/`-точки входа
-  `.github/skills/<N>-<step>/SKILL.md` содержат `disable-model-invocation: true`
-  и запускаются только явной командой, как исходные prompt-файлы; логика шагов
-  остаётся в `.github/prompts/` (изменено напрямую 2026-11-30 при миграции
-  prompt-файлов в skills)
+- [ ] CONTOUR-05 Проверить на следующем `/5-audit`, что каждый полный шаговый
+  skill в `.github/skills/<N>-<step>/SKILL.md` содержит
+  `disable-model-invocation: true`, запускается только явной командой и не имеет
+  дубликата в `.github/prompts/` (обновлено напрямую 2026-11-30 при переходе
+  логики шагов из prompt-файлов в skills)
+- [ ] CONTOUR-06 Проверить на следующем `/5-audit`, что правила и спецификация
+  последовательно фиксируют loopback-only доступ (`127.0.0.1`) и не описывают
+  MVP как доступный по LAN (добавлено 2026-11-30 после аудита)
 
 ## Продукт и порядок работ
 
@@ -169,11 +172,12 @@ FUTURE-19.
   Review suggestion открывает прямой список exact evidence posts с highlight,
   checkbox корректности и bulk approve/reject. UI явно разделяет `Create tag`
   и `Merge into existing`; поле merge скрыто, пока не выбрано объединение
-- [ ] FUTURE-11 Явные hashtags из текста поста как доверенный local signal:
+- [x] FUTURE-11 Явные hashtags из текста поста как доверенный local signal:
   автоматически создать/найти canonical tag в каталоге, назначить его посту
   только один раз с отдельным provenance `hashtag` и цветом в ленте, нормализовать
   Unicode/регистр и позволить удалить или заблокировать конкретное назначение.
   Link-only post остаётся в базе, но исключается из topic suggestion/assignment
+  (закрыт 2026-11-30)
 - [x] FUTURE-12 Папка входящих экспортов Telegram Desktop: фиксированная
   локальная папка рядом с базой, пакетный CLI и защищённая кнопка GUI,
   SHA-256-журнал, идемпотентная обработка и счётчики по файлам. Без сети,

@@ -4,14 +4,39 @@ description: 'Step 3 of the working contour: implement the approved memo until t
 disable-model-invocation: true
 ---
 
-# 3-implement
+# Step 3 — Implement (GREEN)
 
-Thin entry point. The step is defined once, in
-[`.github/prompts/3-implement.prompt.md`](../../prompts/3-implement.prompt.md).
+## Preconditions
 
-1. Read that prompt file in full.
-2. Follow it exactly, including its preconditions, prohibitions and the handoff
-   block from `.github/instructions/workflow.instructions.md`.
-3. No arguments.
+[STATUS.md](../../../doc/work/STATUS.md) `stage` must be `tests` and the active
+test plan must be `state: red`, or `state: not-applicable` when the memo has
+`kind: research`. Otherwise refuse and name the missing step.
 
-Do not continue into the next step.
+For `kind: research`, produce only the documents the memo names. Changing any
+file under `src/` or `tests/` is out of scope: stop, set `stage: blocked` and
+ask for the memo to be reclassified. Step 2 (full suite, type check, linter)
+still runs, and the Run Record keeps `state: not-applicable`.
+
+## Do
+
+1. Implement exactly what the memo describes, in the files it lists.
+2. Run the full test suite, then the type check and linter named in the stack
+   instruction files under [.github/instructions/](../../instructions/). Fix until
+   all are green.
+3. Record every departure from the memo in its Deviations table, with a reason.
+4. File anything discovered outside the memo's scope as a new backlog item. Do
+   not tick it and do not implement it.
+5. Update the test plan Run Record, `state: green`.
+6. Update STATUS: `stage: implement`, `updated`. If blocked, `stage: blocked`
+   and state the blocker in the memo.
+
+## Never
+
+- Exceed the memo's scope.
+- Weaken, skip, delete or rewrite a test's expectation to make it pass.
+- Break a hard rule in the Domain Risk section of
+  [workflow.instructions.md](../../instructions/workflow.instructions.md).
+
+Finish with the handoff block from
+[workflow.instructions.md](../../instructions/workflow.instructions.md). Do not
+continue into `/4-close`.

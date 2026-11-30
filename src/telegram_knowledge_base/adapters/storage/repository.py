@@ -7,9 +7,11 @@ from pathlib import Path
 from typing import Literal, cast
 
 from telegram_knowledge_base.adapters.storage.lock import AccountLock
+from telegram_knowledge_base.application.ports import HashtagProcessingFailure
 from telegram_knowledge_base.domain.filtering import (
     decode_cursor,
     encode_cursor,
+    normalize_tag_key,
     parse_search_tokens,
     validate_query,
 )
@@ -34,7 +36,9 @@ from telegram_knowledge_base.domain.tagging import (
     TagOrigin,
     TagProfile,
     TagSuggestionCandidate,
+    extract_hashtags,
     merge_effective_tags,
+    normalize_hashtag_key,
 )
 
 
@@ -98,6 +102,13 @@ class Repository:
                 "title = excluded.title",
                 (source.telegram_id, source.username, source.title),
             )
+            source_row = connection.execute(
+                "SELECT id FROM sources WHERE telegram_id = ?",
+                (source.telegram_id,),
+            ).fetchone()
+            if source_row is None:
+                raise sqlite3.DatabaseError("The imported source is unavailable.")
+            source_db_id = int(source_row[0])
             created = 0
             for post in posts:
                 if post.message_id < 1 or not post.text or not post.published_at:
@@ -114,6 +125,10 @@ class Repository:
                     ),
                 )
                 created += cursor.rowcount
+                if cursor.rowcount:
+                    self._apply_hashtags_to_post(
+                        connection, source_db_id, post.message_id, post.text
+                    )
             return created
 
     def has_imported_export(self, content_sha256: str) -> bool:
@@ -155,6 +170,13 @@ class Repository:
                 "title = excluded.title",
                 (source.telegram_id, source.username, source.title),
             )
+            source_row = connection.execute(
+                "SELECT id FROM sources WHERE telegram_id = ?",
+                (source.telegram_id,),
+            ).fetchone()
+            if source_row is None:
+                raise sqlite3.DatabaseError("The imported source is unavailable.")
+            source_db_id = int(source_row[0])
             created = 0
             for post in posts:
                 if post.message_id < 1 or not post.text or not post.published_at:
@@ -171,6 +193,10 @@ class Repository:
                     ),
                 )
                 created += cursor.rowcount
+                if cursor.rowcount:
+                    self._apply_hashtags_to_post(
+                        connection, source_db_id, post.message_id, post.text
+                    )
 
             connection.execute(
                 "INSERT INTO export_imports "
@@ -548,6 +574,9 @@ class Repository:
                 "SELECT source_id, message_id, tag_id FROM tag_review_overrides "
                 "WHERE blocked = 1"
             ).fetchall()
+            hashtag_block_rows = connection.execute(
+                "SELECT source_id, message_id, normalized_hashtag FROM hashtag_blocks"
+            ).fetchall()
         tags = {row[0]: Tag(row[0], row[1], row[2], row[3]) for row in tag_rows}
         automatic_rules: dict[int, list[str]] = {}
         for tag_id, phrase in rule_rows:
@@ -557,6 +586,11 @@ class Repository:
             (int(source_db_id), int(message_id), int(tag_id))
             for source_db_id, message_id, tag_id in blocked_rows
         }
+        blocked_hashtags: dict[tuple[int, int], list[str]] = {}
+        for source_db_id, message_id, normalized_hashtag in hashtag_block_rows:
+            blocked_hashtags.setdefault(
+                (int(source_db_id), int(message_id)), []
+            ).append(str(normalized_hashtag))
         for source_db_id, message_id, tag_id, origin, confidence in assignment_rows:
             source_key = int(source_db_id)
             post_key = int(message_id)
@@ -636,6 +670,7 @@ class Repository:
                     frozenset(manual_ids),
                     bool(marked),
                     effective_tags,
+                    tuple(sorted(blocked_hashtags.get((source_db_id, message_id), ()))),
                 )
             )
         records.sort(key=lambda record: (record.source_id, record.post.message_id))
@@ -659,6 +694,35 @@ class Repository:
         if not rows:
             raise ValueError("The selected source has no stored posts.")
         return [TaggingPost(str(row[0]), int(row[1]), row[2]) for row in rows]
+
+    def process_saved_hashtags_for_source(self, source_id: str) -> tuple[int, int]:
+        try:
+            with self._connection() as connection, connection:
+                source = connection.execute(
+                    "SELECT id FROM sources WHERE telegram_id = ?", (source_id,)
+                ).fetchone()
+                if source is None:
+                    raise HashtagProcessingFailure("source_unavailable")
+                source_db_id = int(source[0])
+                posts = connection.execute(
+                    "SELECT message_id, text FROM posts "
+                    "WHERE source_id = ? ORDER BY message_id",
+                    (source_db_id,),
+                ).fetchall()
+                new_tags = 0
+                new_assignments = 0
+                for message_id, text in posts:
+                    created_tags, created_assignments = self._apply_hashtags_to_post(
+                        connection,
+                        source_db_id,
+                        int(message_id),
+                        str(text),
+                    )
+                    new_tags += created_tags
+                    new_assignments += created_assignments
+                return new_tags, new_assignments
+        except sqlite3.Error:
+            raise HashtagProcessingFailure("storage_error") from None
 
     def list_tag_profiles(self, source_id: str) -> list[TagProfile]:
         with self._connection() as connection:
@@ -1171,6 +1235,62 @@ class Repository:
                     (post_id, message_id, tag_id),
                 )
 
+    def set_hashtag_blocked(
+        self, source_id: str, message_id: int, tag_key: str, blocked: bool
+    ) -> None:
+        normalized_tag_key = normalize_tag_key(tag_key)
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connection() as connection, connection:
+            post = connection.execute(
+                "SELECT posts.source_id, posts.text FROM posts "
+                "JOIN sources ON sources.id = posts.source_id "
+                "WHERE sources.telegram_id = ? AND posts.message_id = ?",
+                (source_id, message_id),
+            ).fetchone()
+            if post is None:
+                raise ValueError("The selected post does not exist.")
+            post_id = int(post[0])
+            text = str(post[1])
+            target_tag = self._find_hashtag_tag(connection, normalized_tag_key)
+            hashtag_keys = [
+                normalize_hashtag_key(name)
+                for name in extract_hashtags(text)
+                if (matched := self._find_hashtag_tag(connection, name)) is not None
+                and target_tag is not None
+                and matched.id == target_tag.id
+            ]
+
+            if blocked:
+                if target_tag is None or not hashtag_keys:
+                    raise ValueError("The selected tag is not a hashtag on this post.")
+                for hashtag_key in hashtag_keys:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO hashtag_blocks "
+                        "(source_id, message_id, normalized_hashtag, created_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (post_id, message_id, hashtag_key, now),
+                    )
+                connection.execute(
+                    "DELETE FROM tag_assignments "
+                    "WHERE source_id = ? AND message_id = ? AND tag_id = ? "
+                    "AND origin = 'hashtag'",
+                    (post_id, message_id, target_tag.id),
+                )
+                return
+
+            blocked_keys = set(hashtag_keys)
+            blocked_keys.add(
+                normalize_hashtag_key(normalized_tag_key.removeprefix("#"))
+            )
+            for hashtag_key in blocked_keys:
+                connection.execute(
+                    "DELETE FROM hashtag_blocks "
+                    "WHERE source_id = ? AND message_id = ? "
+                    "AND normalized_hashtag = ?",
+                    (post_id, message_id, hashtag_key),
+                )
+            self._apply_hashtags_to_post(connection, post_id, message_id, text)
+
     @staticmethod
     def _decode_evidence(value: object) -> tuple[tuple[str, int], ...]:
         decoded = json.loads(str(value))
@@ -1294,6 +1414,67 @@ class Repository:
             "INSERT OR IGNORE INTO tag_aliases (tag_id, name, key) VALUES (?, ?, ?)",
             (tag_id, name, key),
         )
+
+    @staticmethod
+    def _find_tag_by_key(connection: sqlite3.Connection, key: str) -> Tag | None:
+        row = connection.execute(
+            "SELECT tags.id, tags.name, tags.key, tags.color "
+            "FROM tags LEFT JOIN tag_aliases ON tag_aliases.tag_id = tags.id "
+            "WHERE tags.key = ? OR tag_aliases.key = ? "
+            "ORDER BY CASE WHEN tags.key = ? THEN 0 ELSE 1 END, tags.id "
+            "LIMIT 1",
+            (key, key, key),
+        ).fetchone()
+        return None if row is None else Tag(row[0], row[1], row[2], row[3])
+
+    @classmethod
+    def _find_hashtag_tag(cls, connection: sqlite3.Connection, name: str) -> Tag | None:
+        normalized = normalize_hashtag_key(name.removeprefix("#"))
+        tag = cls._find_tag_by_key(connection, normalized)
+        if tag is not None:
+            return tag
+        return cls._find_tag_by_key(connection, f"#{normalized}")
+
+    @classmethod
+    def _apply_hashtags_to_post(
+        cls,
+        connection: sqlite3.Connection,
+        source_id: int,
+        message_id: int,
+        text: str,
+    ) -> tuple[int, int]:
+        blocked_rows = connection.execute(
+            "SELECT normalized_hashtag FROM hashtag_blocks "
+            "WHERE source_id = ? AND message_id = ?",
+            (source_id, message_id),
+        ).fetchall()
+        blocked = {str(row[0]) for row in blocked_rows}
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        new_tags = 0
+        new_assignments = 0
+        for name in extract_hashtags(text):
+            key = normalize_hashtag_key(name)
+            if key in blocked:
+                continue
+            tag = cls._find_hashtag_tag(connection, name)
+            if tag is None:
+                cursor = connection.execute(
+                    "INSERT INTO tags (name, key, color, updated_at) "
+                    "VALUES (?, ?, NULL, ?)",
+                    (name, key, now),
+                )
+                tag_id = cls._insert_id(cursor)
+                cls._insert_tag_alias(connection, tag_id, name, key)
+                tag = Tag(tag_id, name, key)
+                new_tags += 1
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO tag_assignments "
+                "(source_id, message_id, tag_id, origin, created_at) "
+                "VALUES (?, ?, ?, 'hashtag', ?)",
+                (source_id, message_id, tag.id, now),
+            )
+            new_assignments += cursor.rowcount
+        return new_tags, new_assignments
 
     @staticmethod
     def _insert_id(cursor: sqlite3.Cursor) -> int:

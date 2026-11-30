@@ -310,5 +310,63 @@ def test_disabled_source_is_not_imported_or_journaled(
     assert report.files[0].status == "disabled"
     assert repository.count_posts() == 0
     assert not repository.has_imported_export(sha256_file(export_path))
-    assert repository.count_posts() == 0
-    assert not repository.has_imported_export(sha256_file(inbox / "disabled.json"))
+
+
+def test_channel_import_assigns_hashtags_without_changing_post_text(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.domain.models import PostQuery
+
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    post = Post(1, "Original #Новости", "2026-01-01T00:00:00Z")
+
+    report = import_channel_export(repository, ChannelExport(CHANNEL, [post], 0))
+
+    record = repository.query_posts(PostQuery(source_id=CHANNEL.telegram_id)).items[0]
+    assert report.new_posts == 1
+    assert [tag.name for tag in record.tags] == ["Новости"]
+    assert {
+        origin.value for effective in record.tag_origins for origin in effective.origins
+    } == {"hashtag"}
+    assert record.post == post
+
+
+def test_inbox_import_assigns_hashtags_to_first_import_only(tmp_path: Path) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.application.importing import import_export_inbox
+    from telegram_knowledge_base.domain.models import PostQuery
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "fixtures"
+        / "exports"
+        / "public_channel.json"
+    )
+    document = json.loads(fixture.read_text(encoding="utf-8"))
+    message = next(
+        item for item in document["messages"] if item.get("type") == "message"
+    )
+    message["text"] = "Original #InboxTopic"
+    message["text_entities"] = [{"type": "plain", "text": "Original #InboxTopic"}]
+    (inbox / "result.json").write_text(json.dumps(document), encoding="utf-8")
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+
+    first = import_export_inbox(repository, inbox)
+    repeated = import_export_inbox(repository, inbox)
+    page = repository.query_posts(PostQuery(source_id=str(document["id"])))
+
+    assert first.files[0].new_posts == 2
+    assert repeated.files == []
+    assert any(tag.name == "InboxTopic" for record in page.items for tag in record.tags)
+    assert next(
+        record for record in page.items if record.post.text == "Original #InboxTopic"
+    )
