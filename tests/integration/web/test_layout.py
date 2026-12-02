@@ -127,6 +127,64 @@ def test_feed_exposes_coverage_buckets_and_textual_sparse_coverage(
     assert "Тегов: 0" in page.text
 
 
+def test_feed_groups_filters_and_keeps_tag_actions_in_one_closed_menu(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    repository = Repository(web_database)
+    repository.save_import(
+        Source("9001", None, "Layout fixture", True, True),
+        [Post(1, "Synthetic #Interface #Hidden", "2026-12-01T12:00:00Z")],
+    )
+    repository.set_hashtag_blocked("9001", 1, "hidden", True)
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/?sources=9001")
+
+    assert page.status_code == 200
+    for group, fields in (
+        ("search", ("q", "tags", "excluded_tags")),
+        ("sources", ("sources", "excluded_sources")),
+        ("secondary", ("from", "to", "tag_count", "bookmark_state", "pin_state")),
+    ):
+        fieldset = re.search(
+            rf'<fieldset class="feed-filter-{group}">(.*?)</fieldset>',
+            page.text,
+            re.DOTALL,
+        )
+        assert fieldset is not None
+        assert all(f'name="{field}"' in fieldset.group(1) for field in fields)
+    source_row = page.text.index('class="feed-source-row"')
+    user_tags = page.text.index('class="tag-list feed-user-tags"')
+    settings_start = page.text.index('<details class="feed-tag-settings">')
+    assert source_row < user_tags < settings_start
+    assert 'class="system-tag-chip"' in page.text[source_row:user_tags]
+    chips = page.text[user_tags:settings_start]
+    assert 'class="tag-chip"' in chips and 'class="tag-remove"' in chips
+    assert "<details" not in chips and "Хештег автора" not in chips
+    settings = re.search(
+        r'<details class="feed-tag-settings">(.*?)</details>',
+        page.text,
+        re.DOTALL,
+    )
+    assert settings is not None
+    assert page.text.count("<summary>Настройки тегов</summary>") == 1
+    assert "Interface" in settings.group(1) and "#hidden" in settings.group(1)
+    assert 'action="/posts/9001/1/tags/hashtag-block"' in settings.group(1)
+    assert 'action="/posts/9001/1/tags/hashtag-unblock"' in settings.group(1)
+
+
 def test_catalogue_exposes_search_facets_metadata_and_import_preview(
     client: TestClient, web_database: Path
 ) -> None:

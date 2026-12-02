@@ -604,6 +604,177 @@ def test_multiple_selected_tags_are_combined_with_or(
     }
 
 
+def test_feed_exclusions_apply_before_pagination_and_source_selection(
+    repository: Repository,
+) -> None:
+    sources = (
+        (
+            Source("3001", None, "Alpha", True, True),
+            [
+                Post(1, "red good", "2026-01-04T00:00:00Z"),
+                Post(2, "blue spam", "2026-01-05T00:00:00Z"),
+                Post(3, "blue good", "2026-01-02T00:00:00Z"),
+            ],
+        ),
+        (
+            Source("3002", None, "Beta", True, True),
+            [Post(1, "red good", "2026-01-06T00:00:00Z")],
+        ),
+        (
+            Source("3003", None, "Gamma", True, True),
+            [Post(1, "blue good", "2026-01-07T00:00:00Z")],
+        ),
+    )
+    for source, posts in sources:
+        repository.save_import(source, posts)
+    red = repository.create_tag("Red", "red", None)
+    blue = repository.create_tag("Blue", "blue", None)
+    spam = repository.create_tag("Spam", "spam", None)
+    repository.create_tag_rule(red.id, "red")
+    repository.create_tag_rule(blue.id, "blue")
+    repository.create_tag_rule(spam.id, "spam")
+
+    first = repository.query_posts(
+        PostQuery(
+            tag_keys=("red", "blue"),
+            excluded_tag_keys=("spam",),
+            source_ids=("3001", "3002"),
+            excluded_source_ids=("3002",),
+            limit=1,
+        )
+    )
+
+    assert [(record.source_id, record.post.message_id) for record in first.items] == [
+        ("3001", 1)
+    ]
+    assert first.next_cursor is not None
+    second = repository.query_posts(
+        PostQuery(
+            tag_keys=("red", "blue"),
+            excluded_tag_keys=("spam",),
+            source_ids=("3001", "3002"),
+            excluded_source_ids=("3002",),
+            limit=1,
+            cursor=first.next_cursor,
+        )
+    )
+    assert [(record.source_id, record.post.message_id) for record in second.items] == [
+        ("3001", 3)
+    ]
+    assert second.next_cursor is None
+    excluding_another_match = repository.query_posts(
+        PostQuery(
+            tag_keys=("red", "blue"),
+            excluded_tag_keys=("spam", "red"),
+            source_ids=("3001", "3002"),
+            excluded_source_ids=("3002",),
+        )
+    )
+    assert [
+        (record.source_id, record.post.message_id)
+        for record in excluding_another_match.items
+    ] == [("3001", 3)]
+
+
+def test_named_feed_filter_requires_explicit_replacement(
+    repository: Repository,
+) -> None:
+    from telegram_knowledge_base.domain.models import PostQuery
+
+    original = repository.save_feed_filter("Reading", PostQuery(tag_keys=("python",)))
+
+    with pytest.raises(ValueError):
+        repository.save_feed_filter(" reading ", PostQuery(tag_keys=("news",)))
+
+    unchanged = repository.list_saved_feed_filters()
+    assert len(unchanged) == 1
+    assert unchanged[0] == original
+
+    replaced = repository.save_feed_filter(
+        " reading ",
+        PostQuery(tag_keys=("news",)),
+        replace_existing=True,
+    )
+    assert replaced.id == original.id
+    assert replaced.name == "reading"
+    assert replaced.criteria.tag_keys == ("news",)
+
+
+def test_system_source_tags_use_ids_and_do_not_count_as_user_tag_coverage(
+    repository: Repository,
+) -> None:
+    repository.save_import(
+        Source("3101", None, "Same title", True, True),
+        [Post(1, "plain message", "2026-01-01T00:00:00Z")],
+    )
+    repository.save_import(
+        Source("3102", None, "Same title", True, True),
+        [Post(1, "plain message", "2026-01-02T00:00:00Z")],
+    )
+    user_tag = repository.create_tag("Same title", "same title", None)
+
+    page = repository.query_posts(
+        PostQuery(
+            source_ids=("3101",),
+            excluded_source_ids=("3102",),
+            tag_count="0",
+        )
+    )
+
+    assert [(record.source_id, record.post.message_id) for record in page.items] == [
+        ("3101", 1)
+    ]
+    assert repository.list_tags() == [user_tag]
+
+
+def test_feed_tag_suppression_hides_all_reasons_for_one_post_only(
+    repository: Repository,
+) -> None:
+    tag = repository.create_tag("Python", "python", None)
+    repository.create_tag_rule(tag.id, "python")
+    repository.save_import(
+        Source("9301", None, "Synthetic", True, True),
+        [
+            Post(1, "python #python", "2026-01-01T00:00:00Z"),
+            Post(2, "python", "2026-01-02T00:00:00Z"),
+        ],
+    )
+    repository.set_manual_tag("9301", 1, tag.id, True)
+    repository.process_saved_hashtags_for_source("9301")
+    run = repository.save_tagging_analysis(
+        "9301",
+        "synthetic-engine",
+        0.9,
+        None,
+        [TagAssignment("9301", 1, tag.id, TagOrigin.CONTEXT, 0.95)],
+    )
+    repository.apply_tagging_run(run.id)
+
+    suppress = getattr(repository, "set_feed_tag_suppressed", None)
+    assert callable(suppress), "Storage must suppress a feed tag by post and tag."
+    suppress("9301", 1, tag.id, True)
+
+    records = {
+        record.post.message_id: record
+        for record in repository.query_posts(PostQuery(source_id="9301")).items
+    }
+    assert records[1].tags == ()
+    assert records[2].tags == (tag,)
+
+    suppress("9301", 1, tag.id, False)
+    restored = next(
+        record
+        for record in repository.query_posts(PostQuery(source_id="9301")).items
+        if record.post.message_id == 1
+    )
+    assert restored.tag_origins[0].origins == {
+        TagOrigin.MANUAL,
+        TagOrigin.RULE,
+        TagOrigin.CONTEXT,
+        TagOrigin.HASHTAG,
+    }
+
+
 def test_feed_coverage_counts_unique_effective_tags_before_pagination(
     repository: Repository,
 ) -> None:

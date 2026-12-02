@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
 from telegram_knowledge_base.domain.models import (
+    FeedHistoryState,
     FilterRule,
     ImportDirectory,
     Post,
@@ -10,6 +11,7 @@ from telegram_knowledge_base.domain.models import (
     PostQuery,
     Progress,
     SavedCollection,
+    SavedFeedFilter,
     Source,
     SourceDeletionSummary,
     Tag,
@@ -190,6 +192,46 @@ class KnowledgeStore(Protocol):
     ) -> int: ...
 
     def delete_tag_example(self, example_id: int) -> None: ...
+
+
+class FeedWorkspaceStore(Protocol):
+    def get_last_feed_filter(self) -> PostQuery: ...
+
+    def apply_feed_filter(self, query: PostQuery) -> bool: ...
+
+    def list_saved_feed_filters(self) -> list[SavedFeedFilter]: ...
+
+    def save_feed_filter(
+        self, name: str, query: PostQuery, *, replace_existing: bool = False
+    ) -> SavedFeedFilter: ...
+
+    def apply_saved_feed_filter(self, filter_id: int) -> bool: ...
+
+    def feed_history_state(self) -> FeedHistoryState: ...
+
+    def apply_feed_bookmark(
+        self, source_id: str, message_id: int, present: bool
+    ) -> bool: ...
+
+    def apply_feed_pin(
+        self,
+        source_id: str,
+        message_id: int,
+        *,
+        present: bool,
+        expires_at: str | None,
+        limit_per_source: int,
+    ) -> bool: ...
+
+    def apply_feed_tag(
+        self, source_id: str, message_id: int, tag_id: int, *, present: bool
+    ) -> bool: ...
+
+    def remove_feed_tag(self, source_id: str, message_id: int, tag_id: int) -> bool: ...
+
+    def undo_feed_action(self, *, limit_per_source: int) -> str: ...
+
+    def redo_feed_action(self, *, limit_per_source: int) -> str: ...
 
 
 class CollectionStore(Protocol):

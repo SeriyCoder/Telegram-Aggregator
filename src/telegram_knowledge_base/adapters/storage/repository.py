@@ -19,6 +19,7 @@ from telegram_knowledge_base.domain.filtering import (
 )
 from telegram_knowledge_base.domain.models import (
     ExportImportRecord,
+    FeedHistoryState,
     FilterRule,
     ImportDirectory,
     Pin,
@@ -28,8 +29,10 @@ from telegram_knowledge_base.domain.models import (
     PostRecord,
     Progress,
     SavedCollection,
+    SavedFeedFilter,
     Source,
     SourceDeletionSummary,
+    SystemSourceTag,
     Tag,
     TagCatalogEntry,
     TagEvidenceItem,
@@ -893,6 +896,319 @@ class Repository:
                     (post_id, message_id),
                 )
 
+    def get_last_feed_filter(self) -> PostQuery:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT last_filter_json FROM feed_preferences WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            raise sqlite3.DatabaseError("The feed workspace is not initialized.")
+        return _deserialize_query(str(row[0]))
+
+    def apply_feed_filter(self, query: PostQuery) -> bool:
+        selected = validate_query(replace(query, cursor=None, collection_tag_keys=()))
+        with self._connection() as connection, connection:
+            row = connection.execute(
+                "SELECT last_filter_json FROM feed_preferences WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                raise sqlite3.DatabaseError("The feed workspace is not initialized.")
+            previous = _deserialize_query(str(row[0]))
+            if previous == selected:
+                return False
+            self._record_feed_action(
+                connection,
+                {
+                    "kind": "filter",
+                    "before": asdict(previous),
+                    "after": asdict(selected),
+                },
+            )
+            connection.execute(
+                "UPDATE feed_preferences SET last_filter_json = ? WHERE id = 1",
+                (_serialize_query(selected),),
+            )
+            return True
+
+    def list_saved_feed_filters(self) -> list[SavedFeedFilter]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, name, criteria_json, created_at "
+                "FROM saved_feed_filters ORDER BY name COLLATE NOCASE, id"
+            ).fetchall()
+        return [
+            SavedFeedFilter(
+                int(row[0]), str(row[1]), _deserialize_query(str(row[2])), str(row[3])
+            )
+            for row in rows
+        ]
+
+    def save_feed_filter(
+        self,
+        name: str,
+        query: PostQuery,
+        *,
+        replace_existing: bool = False,
+    ) -> SavedFeedFilter:
+        normalized_name = name.strip()
+        if not normalized_name or len(normalized_name) > 100:
+            raise ValueError("The saved filter name is invalid.")
+        name_key = normalize_tag_key(normalized_name)
+        criteria = validate_query(replace(query, cursor=None, collection_tag_keys=()))
+        now = _utc_now()
+        with self._connection() as connection, connection:
+            existing = connection.execute(
+                "SELECT id, created_at FROM saved_feed_filters WHERE name_key = ?",
+                (name_key,),
+            ).fetchone()
+            if existing is not None and not replace_existing:
+                raise ValueError("A saved filter with this name already exists.")
+            if existing is None:
+                cursor = connection.execute(
+                    "INSERT INTO saved_feed_filters "
+                    "(name, name_key, criteria_json, created_at) VALUES (?, ?, ?, ?)",
+                    (normalized_name, name_key, _serialize_query(criteria), now),
+                )
+                filter_id = self._insert_id(cursor)
+                created_at = now
+            else:
+                filter_id = int(existing[0])
+                created_at = str(existing[1])
+                connection.execute(
+                    "UPDATE saved_feed_filters SET name = ?, criteria_json = ? "
+                    "WHERE id = ?",
+                    (normalized_name, _serialize_query(criteria), filter_id),
+                )
+            return SavedFeedFilter(filter_id, normalized_name, criteria, created_at)
+
+    def apply_saved_feed_filter(self, filter_id: int) -> bool:
+        with self._connection() as connection, connection:
+            row = connection.execute(
+                "SELECT criteria_json FROM saved_feed_filters WHERE id = ?",
+                (filter_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("The selected saved filter does not exist.")
+            selected = _deserialize_query(str(row[0]))
+            current_row = connection.execute(
+                "SELECT last_filter_json FROM feed_preferences WHERE id = 1"
+            ).fetchone()
+            if current_row is None:
+                raise sqlite3.DatabaseError("The feed workspace is not initialized.")
+            previous = _deserialize_query(str(current_row[0]))
+            if previous == selected:
+                return False
+            self._record_feed_action(
+                connection,
+                {
+                    "kind": "filter",
+                    "before": asdict(previous),
+                    "after": asdict(selected),
+                },
+            )
+            connection.execute(
+                "UPDATE feed_preferences SET last_filter_json = ? WHERE id = 1",
+                (_serialize_query(selected),),
+            )
+            return True
+
+    def feed_history_state(self) -> FeedHistoryState:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT undo_stack_json, redo_stack_json "
+                "FROM feed_preferences WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            raise sqlite3.DatabaseError("The feed workspace is not initialized.")
+        undo, redo = _decode_feed_stacks(row[0], row[1])
+        return FeedHistoryState(bool(undo), bool(redo))
+
+    def apply_feed_bookmark(
+        self, source_id: str, message_id: int, present: bool
+    ) -> bool:
+        with self._connection() as connection, connection:
+            post_id = self._post_source_key(connection, source_id, message_id)
+            if post_id is None:
+                raise ValueError("The selected post does not exist.")
+            before = (
+                connection.execute(
+                    "SELECT 1 FROM bookmarks WHERE source_id = ? AND message_id = ?",
+                    (post_id, message_id),
+                ).fetchone()
+                is not None
+            )
+            after = bool(present)
+            if before == after:
+                return False
+            if after:
+                connection.execute(
+                    "INSERT INTO bookmarks (source_id, message_id, created_at) "
+                    "VALUES (?, ?, ?)",
+                    (post_id, message_id, _utc_now()),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM bookmarks WHERE source_id = ? AND message_id = ?",
+                    (post_id, message_id),
+                )
+            self._record_feed_action(
+                connection,
+                {
+                    "kind": "bookmark",
+                    "source_id": source_id,
+                    "message_id": message_id,
+                    "before": {"present": before},
+                    "after": {"present": after},
+                },
+            )
+            return True
+
+    def apply_feed_pin(
+        self,
+        source_id: str,
+        message_id: int,
+        *,
+        present: bool,
+        expires_at: str | None,
+        limit_per_source: int,
+    ) -> bool:
+        if not 1 <= limit_per_source <= 500:
+            raise ValueError("The pin limit is invalid.")
+        now = _utc_now()
+        expiry = (
+            _normalize_utc_timestamp(expires_at) if expires_at is not None else None
+        )
+        with self._connection() as connection, connection:
+            source_db_id = self._post_source_key(connection, source_id, message_id)
+            if source_db_id is None:
+                raise ValueError("The selected post does not exist.")
+            before = self._feed_pin_state(connection, source_db_id, message_id, now)
+            after = {
+                "present": bool(present),
+                "expires_at": expiry if present else None,
+            }
+            if before == after:
+                return False
+            if present:
+                active_count = int(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM pins WHERE source_id = ? "
+                        "AND (expires_at IS NULL OR expires_at > ?) "
+                        "AND message_id != ?",
+                        (source_db_id, now, message_id),
+                    ).fetchone()[0]
+                )
+                if expiry is not None and expiry <= now:
+                    raise ValueError("The pin expiration must be in the future.")
+                if active_count >= limit_per_source:
+                    raise ValueError("The pin limit for this source has been reached.")
+                connection.execute(
+                    "INSERT INTO pins (source_id, message_id, expires_at, created_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (source_id, message_id) DO UPDATE SET "
+                    "expires_at = excluded.expires_at",
+                    (source_db_id, message_id, expiry, now),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM pins WHERE source_id = ? AND message_id = ?",
+                    (source_db_id, message_id),
+                )
+            self._record_feed_action(
+                connection,
+                {
+                    "kind": "pin",
+                    "source_id": source_id,
+                    "message_id": message_id,
+                    "before": before,
+                    "after": after,
+                },
+            )
+            return True
+
+    def apply_feed_tag(
+        self, source_id: str, message_id: int, tag_id: int, *, present: bool
+    ) -> bool:
+        with self._connection() as connection, connection:
+            source_db_id = self._post_source_key(connection, source_id, message_id)
+            if source_db_id is None:
+                raise ValueError("The selected post does not exist.")
+            if not self._tag_exists(connection, tag_id):
+                raise ValueError("The selected tag does not exist.")
+            before = self._feed_tag_state(connection, source_db_id, message_id, tag_id)
+            after = dict(before)
+            after["manual"] = bool(present)
+            if present:
+                after["suppressed"] = False
+            if before == after:
+                return False
+            self._set_feed_tag_state(
+                connection, source_db_id, message_id, tag_id, after
+            )
+            self._record_feed_action(
+                connection,
+                {
+                    "kind": "tag",
+                    "source_id": source_id,
+                    "message_id": message_id,
+                    "tag_id": tag_id,
+                    "before": before,
+                    "after": after,
+                },
+            )
+            return True
+
+    def remove_feed_tag(self, source_id: str, message_id: int, tag_id: int) -> bool:
+        with self._connection() as connection, connection:
+            source_db_id = self._post_source_key(connection, source_id, message_id)
+            if source_db_id is None:
+                raise ValueError("The selected post does not exist.")
+            if not self._tag_exists(connection, tag_id):
+                raise ValueError("The selected tag does not exist.")
+            before = self._feed_tag_state(connection, source_db_id, message_id, tag_id)
+            automatic = self._feed_tag_has_automatic_origin(
+                connection, source_db_id, message_id, tag_id
+            )
+            after = {"manual": False, "suppressed": automatic}
+            if before == after:
+                return False
+            self._set_feed_tag_state(
+                connection, source_db_id, message_id, tag_id, after
+            )
+            self._record_feed_action(
+                connection,
+                {
+                    "kind": "tag",
+                    "source_id": source_id,
+                    "message_id": message_id,
+                    "tag_id": tag_id,
+                    "before": before,
+                    "after": after,
+                },
+            )
+            return True
+
+    def set_feed_tag_suppressed(
+        self, source_id: str, message_id: int, tag_id: int, suppressed: bool
+    ) -> None:
+        with self._connection() as connection, connection:
+            source_db_id = self._post_source_key(connection, source_id, message_id)
+            if source_db_id is None:
+                raise ValueError("The selected post does not exist.")
+            if not self._tag_exists(connection, tag_id):
+                raise ValueError("The selected tag does not exist.")
+            state = self._feed_tag_state(connection, source_db_id, message_id, tag_id)
+            state["suppressed"] = bool(suppressed)
+            self._set_feed_tag_state(
+                connection, source_db_id, message_id, tag_id, state
+            )
+
+    def undo_feed_action(self, *, limit_per_source: int = 500) -> str:
+        return self._move_feed_history(undo=True, limit_per_source=limit_per_source)
+
+    def redo_feed_action(self, *, limit_per_source: int = 500) -> str:
+        return self._move_feed_history(undo=False, limit_per_source=limit_per_source)
+
     def create_collection(
         self, name: str, criteria: PostQuery, parent_id: int | None = None
     ) -> SavedCollection:
@@ -1199,6 +1515,10 @@ class Repository:
             placeholders = ", ".join("?" for _ in query.source_ids)
             conditions.append(f"sources.telegram_id IN ({placeholders})")
             where_parameters.extend(query.source_ids)
+        if query.excluded_source_ids:
+            placeholders = ", ".join("?" for _ in query.excluded_source_ids)
+            conditions.append(f"sources.telegram_id NOT IN ({placeholders})")
+            where_parameters.extend(query.excluded_source_ids)
         if query.published_from is not None:
             conditions.append("posts.published_at >= ?")
             where_parameters.append(query.published_from)
@@ -1277,6 +1597,9 @@ class Repository:
             hashtag_block_rows = connection.execute(
                 "SELECT source_id, message_id, normalized_hashtag FROM hashtag_blocks"
             ).fetchall()
+            suppression_rows = connection.execute(
+                "SELECT source_id, message_id, tag_id FROM feed_tag_suppressions"
+            ).fetchall()
             collection_tag_rows = (
                 connection.execute(
                     "SELECT assignments.source_id, assignments.message_id, tags.name, "
@@ -1296,6 +1619,10 @@ class Repository:
         blocked = {
             (int(source_db_id), int(message_id), int(tag_id))
             for source_db_id, message_id, tag_id in blocked_rows
+        }
+        suppressed = {
+            (int(source_db_id), int(message_id), int(tag_id))
+            for source_db_id, message_id, tag_id in suppression_rows
         }
         blocked_hashtags: dict[tuple[int, int], list[str]] = {}
         for source_db_id, message_id, normalized_hashtag in hashtag_block_rows:
@@ -1376,16 +1703,25 @@ class Repository:
                 )
                 for tag_id in automatic_ids
             )
-            effective_tags = merge_effective_tags(assignments)
+            effective_tags = [
+                tag
+                for tag in merge_effective_tags(assignments)
+                if (int(source_db_id), int(message_id), tag.tag_id) not in suppressed
+            ]
             matched_ids = {tag.tag_id for tag in effective_tags}
             manual_ids = {
                 assignment.tag_id
                 for assignment in assignments
                 if assignment.origin is TagOrigin.MANUAL
+                and assignment.tag_id in matched_ids
             }
             record_tags = tuple(tags[tag_id] for tag_id in sorted(matched_ids))
             if query.tag_keys and not any(
                 tag.key in query.tag_keys for tag in record_tags
+            ):
+                continue
+            if query.excluded_tag_keys and any(
+                tag.key in query.excluded_tag_keys for tag in record_tags
             ):
                 continue
             if query.tag_count is not None and not _matches_tag_count(
@@ -1420,7 +1756,7 @@ class Repository:
                     record_tags,
                     frozenset(manual_ids),
                     bool(marked),
-                    effective_tags,
+                    tuple(effective_tags),
                     tuple(sorted(blocked_hashtags.get((source_db_id, message_id), ()))),
                     active_pin,
                     tuple(
@@ -1431,6 +1767,7 @@ class Repository:
                             )
                         )
                     ),
+                    SystemSourceTag(telegram_id, title or ""),
                 )
             )
         records.sort(key=lambda record: (record.source_id, record.post.message_id))
@@ -2648,6 +2985,294 @@ class Repository:
     def account_lock(self) -> "AccountLock":
         return AccountLock(self.database.with_name("telegram-account.lock"))
 
+    def _record_feed_action(
+        self, connection: sqlite3.Connection, action: dict[str, object]
+    ) -> None:
+        undo, _ = self._read_feed_stacks(connection)
+        undo.append(action)
+        undo = undo[-3:]
+        connection.execute(
+            "UPDATE feed_preferences SET undo_stack_json = ?, redo_stack_json = '[]' "
+            "WHERE id = 1",
+            (_serialize_feed_stack(undo),),
+        )
+
+    def _move_feed_history(self, *, undo: bool, limit_per_source: int) -> str:
+        if not 1 <= limit_per_source <= 500:
+            raise ValueError("The pin limit is invalid.")
+        with self._connection() as connection, connection:
+            undo_stack, redo_stack = self._read_feed_stacks(connection)
+            source_stack = undo_stack if undo else redo_stack
+            destination_stack = redo_stack if undo else undo_stack
+            if not source_stack:
+                return "empty"
+            action = source_stack[-1]
+            expected = action["after"] if undo else action["before"]
+            desired = action["before"] if undo else action["after"]
+            outcome = self._restore_feed_action(
+                connection, action, expected, desired, limit_per_source
+            )
+            if outcome == "conflict":
+                return outcome
+            source_stack.pop()
+            if outcome == "applied":
+                destination_stack.append(action)
+                destination_stack[:] = destination_stack[-3:]
+            self._write_feed_stacks(connection, undo_stack, redo_stack)
+            return outcome
+
+    def _restore_feed_action(
+        self,
+        connection: sqlite3.Connection,
+        action: dict[str, object],
+        expected: object,
+        desired: object,
+        limit_per_source: int,
+    ) -> str:
+        kind = action.get("kind")
+        if kind == "filter":
+            current_row = connection.execute(
+                "SELECT last_filter_json FROM feed_preferences WHERE id = 1"
+            ).fetchone()
+            if current_row is None:
+                raise sqlite3.DatabaseError("The feed workspace is not initialized.")
+            if not isinstance(expected, dict) or not isinstance(desired, dict):
+                raise sqlite3.DatabaseError("The feed history entry is invalid.")
+            current_query = _deserialize_query(str(current_row[0]))
+            expected_query = _query_from_mapping(expected)
+            desired_query = _query_from_mapping(desired)
+            if current_query != expected_query:
+                return "stale"
+            connection.execute(
+                "UPDATE feed_preferences SET last_filter_json = ? WHERE id = 1",
+                (_serialize_query(desired_query),),
+            )
+            return "applied"
+
+        source_id = action.get("source_id")
+        message_id = action.get("message_id")
+        if (
+            not isinstance(source_id, str)
+            or not isinstance(message_id, int)
+            or isinstance(message_id, bool)
+            or not isinstance(expected, dict)
+            or not isinstance(desired, dict)
+        ):
+            raise sqlite3.DatabaseError("The feed history entry is invalid.")
+        source_db_id = self._post_source_key(connection, source_id, message_id)
+        if source_db_id is None:
+            return "stale"
+
+        if kind == "bookmark":
+            current_bookmark = {
+                "present": connection.execute(
+                    "SELECT 1 FROM bookmarks WHERE source_id = ? AND message_id = ?",
+                    (source_db_id, message_id),
+                ).fetchone()
+                is not None
+            }
+            if current_bookmark != expected:
+                return "stale"
+            if desired.get("present") is True:
+                connection.execute(
+                    "INSERT INTO bookmarks (source_id, message_id, created_at) "
+                    "VALUES (?, ?, ?)",
+                    (source_db_id, message_id, _utc_now()),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM bookmarks WHERE source_id = ? AND message_id = ?",
+                    (source_db_id, message_id),
+                )
+            return "applied"
+
+        if kind == "pin":
+            now = _utc_now()
+            current_pin = self._feed_pin_state(
+                connection, source_db_id, message_id, now
+            )
+            if current_pin != expected:
+                return "stale"
+            if desired.get("present") is True:
+                expiry = desired.get("expires_at")
+                if expiry is not None and (
+                    not isinstance(expiry, str) or expiry <= now
+                ):
+                    return "stale"
+                active_count = int(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM pins WHERE source_id = ? "
+                        "AND (expires_at IS NULL OR expires_at > ?) "
+                        "AND message_id != ?",
+                        (source_db_id, now, message_id),
+                    ).fetchone()[0]
+                )
+                if active_count >= limit_per_source:
+                    return "conflict"
+                connection.execute(
+                    "INSERT INTO pins (source_id, message_id, expires_at, created_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (source_id, message_id) DO UPDATE SET "
+                    "expires_at = excluded.expires_at",
+                    (source_db_id, message_id, expiry, now),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM pins WHERE source_id = ? AND message_id = ?",
+                    (source_db_id, message_id),
+                )
+            return "applied"
+
+        if kind == "tag":
+            tag_id = action.get("tag_id")
+            if (
+                not isinstance(tag_id, int)
+                or isinstance(tag_id, bool)
+                or not self._tag_exists(connection, tag_id)
+            ):
+                return "stale"
+            current_tag = self._feed_tag_state(
+                connection, source_db_id, message_id, tag_id
+            )
+            if current_tag != expected:
+                return "stale"
+            if set(desired) != {"manual", "suppressed"} or not all(
+                isinstance(desired[key], bool) for key in ("manual", "suppressed")
+            ):
+                raise sqlite3.DatabaseError("The feed history entry is invalid.")
+            self._set_feed_tag_state(
+                connection, source_db_id, message_id, tag_id, desired
+            )
+            return "applied"
+        raise sqlite3.DatabaseError("The feed history entry has an unknown action.")
+
+    @staticmethod
+    def _read_feed_stacks(
+        connection: sqlite3.Connection,
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        row = connection.execute(
+            "SELECT undo_stack_json, redo_stack_json FROM feed_preferences WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            raise sqlite3.DatabaseError("The feed workspace is not initialized.")
+        return _decode_feed_stacks(row[0], row[1])
+
+    @staticmethod
+    def _write_feed_stacks(
+        connection: sqlite3.Connection,
+        undo: list[dict[str, object]],
+        redo: list[dict[str, object]],
+    ) -> None:
+        connection.execute(
+            "UPDATE feed_preferences SET undo_stack_json = ?, redo_stack_json = ? "
+            "WHERE id = 1",
+            (_serialize_feed_stack(undo), _serialize_feed_stack(redo)),
+        )
+
+    @staticmethod
+    def _feed_pin_state(
+        connection: sqlite3.Connection, source_id: int, message_id: int, now: str
+    ) -> dict[str, object]:
+        row = connection.execute(
+            "SELECT expires_at FROM pins WHERE source_id = ? AND message_id = ?",
+            (source_id, message_id),
+        ).fetchone()
+        if row is None or (row[0] is not None and str(row[0]) <= now):
+            return {"present": False, "expires_at": None}
+        return {"present": True, "expires_at": row[0]}
+
+    @staticmethod
+    def _feed_tag_state(
+        connection: sqlite3.Connection,
+        source_id: int,
+        message_id: int,
+        tag_id: int,
+    ) -> dict[str, bool]:
+        manual = (
+            connection.execute(
+                "SELECT 1 FROM tag_assignments "
+                "WHERE source_id = ? AND message_id = ? AND tag_id = ? "
+                "AND origin = 'manual'",
+                (source_id, message_id, tag_id),
+            ).fetchone()
+            is not None
+        )
+        suppressed = (
+            connection.execute(
+                "SELECT 1 FROM feed_tag_suppressions "
+                "WHERE source_id = ? AND message_id = ? AND tag_id = ?",
+                (source_id, message_id, tag_id),
+            ).fetchone()
+            is not None
+        )
+        return {"manual": manual, "suppressed": suppressed}
+
+    @staticmethod
+    def _set_feed_tag_state(
+        connection: sqlite3.Connection,
+        source_id: int,
+        message_id: int,
+        tag_id: int,
+        state: dict[str, bool],
+    ) -> None:
+        if state["manual"]:
+            connection.execute(
+                "INSERT OR IGNORE INTO tag_assignments "
+                "(source_id, message_id, tag_id, origin, created_at) "
+                "VALUES (?, ?, ?, 'manual', ?)",
+                (source_id, message_id, tag_id, _utc_now()),
+            )
+        else:
+            connection.execute(
+                "DELETE FROM tag_assignments WHERE source_id = ? AND message_id = ? "
+                "AND tag_id = ? AND origin = 'manual'",
+                (source_id, message_id, tag_id),
+            )
+        if state["suppressed"]:
+            connection.execute(
+                "INSERT OR IGNORE INTO feed_tag_suppressions "
+                "(source_id, message_id, tag_id) VALUES (?, ?, ?)",
+                (source_id, message_id, tag_id),
+            )
+        else:
+            connection.execute(
+                "DELETE FROM feed_tag_suppressions "
+                "WHERE source_id = ? AND message_id = ? AND tag_id = ?",
+                (source_id, message_id, tag_id),
+            )
+
+    @staticmethod
+    def _feed_tag_has_automatic_origin(
+        connection: sqlite3.Connection,
+        source_id: int,
+        message_id: int,
+        tag_id: int,
+    ) -> bool:
+        post = connection.execute(
+            "SELECT text FROM posts WHERE source_id = ? AND message_id = ?",
+            (source_id, message_id),
+        ).fetchone()
+        if post is None:
+            return False
+        text = str(post[0]).casefold()
+        stored = connection.execute(
+            "SELECT 1 FROM tag_assignments WHERE source_id = ? AND message_id = ? "
+            "AND tag_id = ? AND origin != 'manual' "
+            "AND (origin != 'context' OR NOT EXISTS ("
+            "SELECT 1 FROM tag_review_overrides WHERE source_id = ? "
+            "AND message_id = ? AND tag_id = ? AND blocked = 1)) LIMIT 1",
+            (source_id, message_id, tag_id, source_id, message_id, tag_id),
+        ).fetchone()
+        if stored is not None:
+            return True
+        return any(
+            phrase.casefold() in text
+            for (phrase,) in connection.execute(
+                "SELECT phrase FROM tag_rules WHERE tag_id = ? AND enabled = 1",
+                (tag_id,),
+            ).fetchall()
+        )
+
     @staticmethod
     def _tag_exists(connection: sqlite3.Connection, tag_id: int) -> bool:
         return (
@@ -2687,6 +3312,14 @@ class Repository:
                 source_ids,
             ).fetchall()
         }
+        suppressed = {
+            (int(source_id), int(message_id), int(tag_id))
+            for source_id, message_id, tag_id in connection.execute(
+                "SELECT source_id, message_id, tag_id FROM feed_tag_suppressions "
+                f"WHERE source_id IN ({placeholders})",
+                source_ids,
+            ).fetchall()
+        }
         rules: dict[int, list[str]] = {}
         for tag_id, phrase in connection.execute(
             "SELECT tag_id, phrase FROM tag_rules WHERE enabled = 1"
@@ -2712,7 +3345,11 @@ class Repository:
                 for tag_id, phrases in rules.items()
                 if any(phrase in folded_text for phrase in phrases)
             )
-            counts[key] = len(merge_effective_tags(current))
+            counts[key] = sum(
+                1
+                for tag in merge_effective_tags(current)
+                if (source_id, message_id, tag.tag_id) not in suppressed
+            )
         return counts
 
     @staticmethod
@@ -2893,6 +3530,107 @@ def _serialize_query(query: PostQuery) -> str:
     return json.dumps(asdict(query), ensure_ascii=False, separators=(",", ":"))
 
 
+def _query_from_mapping(value: dict[str, object]) -> PostQuery:
+    data = dict(value)
+
+    def optional_string(field: str) -> str | None:
+        selected = data.get(field)
+        if selected is not None and not isinstance(selected, str):
+            raise sqlite3.DatabaseError("A saved feed filter is invalid.")
+        return selected
+
+    def string_tuple(field: str) -> tuple[str, ...]:
+        selected = data.get(field, ())
+        if not isinstance(selected, (list, tuple)) or not all(
+            isinstance(item, str) for item in selected
+        ):
+            raise sqlite3.DatabaseError("A saved feed filter is invalid.")
+        return tuple(selected)
+
+    text = optional_string("text")
+    source_id = optional_string("source_id")
+    published_from = optional_string("published_from")
+    published_to = optional_string("published_to")
+    cursor = optional_string("cursor")
+    raw_tag_count = data.get("tag_count")
+    if raw_tag_count is not None and (
+        not isinstance(raw_tag_count, str) or raw_tag_count not in {"0", "1", "2", "3+"}
+    ):
+        raise sqlite3.DatabaseError("A saved feed filter is invalid.")
+    raw_bookmark_state = data.get("bookmark_state", "all")
+    if not isinstance(raw_bookmark_state, str) or raw_bookmark_state not in {
+        "all",
+        "bookmarked",
+        "not_bookmarked",
+    }:
+        raise sqlite3.DatabaseError("A saved feed filter is invalid.")
+    raw_pin_state = data.get("pin_state", "all")
+    if not isinstance(raw_pin_state, str) or raw_pin_state not in {
+        "all",
+        "pinned",
+        "not_pinned",
+    }:
+        raise sqlite3.DatabaseError("A saved feed filter is invalid.")
+    bookmarked_only = data.get("bookmarked_only", False)
+    if not isinstance(bookmarked_only, bool):
+        raise sqlite3.DatabaseError("A saved feed filter is invalid.")
+    limit = data.get("limit", 50)
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        raise sqlite3.DatabaseError("A saved feed filter is invalid.")
+    return validate_query(
+        PostQuery(
+            text=text,
+            source_id=source_id,
+            published_from=published_from,
+            published_to=published_to,
+            tag_keys=string_tuple("tag_keys"),
+            tag_count=cast(Literal["0", "1", "2", "3+"] | None, raw_tag_count),
+            bookmarked_only=bookmarked_only,
+            limit=limit,
+            cursor=cursor,
+            source_ids=string_tuple("source_ids"),
+            bookmark_state=cast(
+                Literal["all", "bookmarked", "not_bookmarked"], raw_bookmark_state
+            ),
+            pin_state=cast(Literal["all", "pinned", "not_pinned"], raw_pin_state),
+            collection_tag_keys=string_tuple("collection_tag_keys"),
+            excluded_tag_keys=string_tuple("excluded_tag_keys"),
+            excluded_source_ids=string_tuple("excluded_source_ids"),
+        )
+    )
+
+
+def _deserialize_query(value: str) -> PostQuery:
+    try:
+        data = json.loads(value)
+    except json.JSONDecodeError:
+        raise sqlite3.DatabaseError("A saved feed filter is invalid.") from None
+    if not isinstance(data, dict):
+        raise sqlite3.DatabaseError("A saved feed filter is invalid.")
+    return _query_from_mapping(data)
+
+
+def _serialize_feed_stack(stack: list[dict[str, object]]) -> str:
+    return json.dumps(stack, ensure_ascii=False, separators=(",", ":"))
+
+
+def _decode_feed_stacks(
+    undo_json: str, redo_json: str
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    try:
+        undo = json.loads(undo_json)
+        redo = json.loads(redo_json)
+    except json.JSONDecodeError:
+        raise sqlite3.DatabaseError("The feed history is invalid.") from None
+    if (
+        not isinstance(undo, list)
+        or not isinstance(redo, list)
+        or not all(isinstance(item, dict) for item in (*undo, *redo))
+    ):
+        raise sqlite3.DatabaseError("The feed history is invalid.")
+    return undo, redo
+
+
 def _normalize_source_selection(source_ids: Sequence[str]) -> tuple[str, ...]:
     if not source_ids or any(not source_id.strip() for source_id in source_ids):
         raise ValueError("Выберите хотя бы один корректный источник.")
@@ -2904,7 +3642,13 @@ def _saved_collection(row: tuple[object, ...]) -> SavedCollection:
         data = json.loads(str(row[2]))
         if not isinstance(data, dict):
             raise ValueError
-        for field in ("tag_keys", "source_ids", "collection_tag_keys"):
+        for field in (
+            "tag_keys",
+            "source_ids",
+            "collection_tag_keys",
+            "excluded_tag_keys",
+            "excluded_source_ids",
+        ):
             if isinstance(data.get(field), list):
                 data[field] = tuple(data[field])
         criteria = validate_query(PostQuery(**data))

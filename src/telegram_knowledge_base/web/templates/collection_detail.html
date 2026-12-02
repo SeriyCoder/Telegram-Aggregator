@@ -94,6 +94,8 @@
       </div>
       <form method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/bookmark">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="history_scope" value="collection">
+        <input type="hidden" name="return_to" value="/collections/{{ collection.id }}">
         <button class="icon-button" type="submit" name="present" value="{% if not record.bookmarked %}on{% endif %}">
           {% if record.bookmarked %}Убрать из избранного{% else %}В избранное{% endif %}
         </button>
@@ -101,6 +103,7 @@
     </header>
     <form class="pin-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/pin">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="history_scope" value="collection">
       <input type="hidden" name="return_to" value="/collections/{{ collection.id }}">
       {% if not record.pinned %}
       <label>Закрепить до (необязательно)

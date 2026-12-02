@@ -97,6 +97,22 @@ def test_query_preserves_multiple_sources_and_bookmark_state() -> None:
     assert query.tag_keys == ("python",)
 
 
+def test_query_normalizes_excluded_tags_and_sources_without_duplicates() -> None:
+    query = validate_query(
+        PostQuery(
+            tag_keys=(" Python ",),
+            excluded_tag_keys=(" SPAM ", "spam", "Новости"),
+            source_ids=(" 1001 ", "1002", "1001"),
+            excluded_source_ids=(" 1002 ", "1002"),
+        )
+    )
+
+    assert query.tag_keys == ("python",)
+    assert query.excluded_tag_keys == ("spam", "новости")
+    assert query.source_ids == ("1001", "1002")
+    assert query.excluded_source_ids == ("1002",)
+
+
 def test_query_rejects_an_unknown_bookmark_state() -> None:
     with pytest.raises(ValueError):
         validate_query(PostQuery(bookmark_state="sometimes"))  # type: ignore[arg-type]

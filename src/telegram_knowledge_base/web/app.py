@@ -4,14 +4,16 @@
 import secrets
 from collections.abc import Iterable
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
 from telegram_knowledge_base.adapters.desktop.folder_dialog import (
     FolderDialog,
@@ -33,6 +35,18 @@ from telegram_knowledge_base.application.collections import (
     create_collection,
     refresh_collection,
 )
+from telegram_knowledge_base.application.feed import (
+    apply_feed_bookmark,
+    apply_feed_filter,
+    apply_feed_pin,
+    apply_feed_tag,
+    apply_saved_feed_filter,
+    feed_history_state,
+    redo_feed_action,
+    remove_feed_tag,
+    save_feed_filter,
+    undo_feed_action,
+)
 from telegram_knowledge_base.application.importing import (
     import_export_inbox,
     registered_import_roots,
@@ -46,10 +60,8 @@ from telegram_knowledge_base.application.knowledge import (
     delete_tag_example,
     delete_tag_rule,
     ensure_tag,
-    query_posts,
     set_bookmark,
     set_filter_rule_enabled,
-    set_manual_tag,
     set_tag_rule_enabled,
     update_tag_catalog,
 )
@@ -79,7 +91,11 @@ from telegram_knowledge_base.config.import_paths import (
     validate_import_directory,
 )
 from telegram_knowledge_base.config.settings import Settings, load_settings
-from telegram_knowledge_base.domain.models import SourceDeletionSummary, TaggingRun
+from telegram_knowledge_base.domain.models import (
+    PostQuery,
+    SourceDeletionSummary,
+    TaggingRun,
+)
 from telegram_knowledge_base.web.dependencies import (
     AuthenticationRequired,
     authenticated,
@@ -146,6 +162,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "inbox_import_busy": app.state.inbox_import_busy,
                 "source_deletion_preview": deletion_preview,
                 "source_deletion_error": deletion_error,
+            },
+        )
+        response.status_code = status_code
+        return response
+
+    def feed_response(
+        request: Request,
+        store: Repository,
+        query: PostQuery | None = None,
+        *,
+        notice: str | None = None,
+        status_code: int = 200,
+    ) -> Response:
+        selected = query if query is not None else store.get_last_feed_filter()
+        page = store.query_posts(selected)
+        tags = store.list_tags()
+        sources = store.list_sources()
+        known_tag_keys = {tag.key for tag in tags}
+        selected_tag_keys = set(selected.tag_keys) | set(selected.excluded_tag_keys)
+        known_source_ids = {source.telegram_id for source in sources}
+        selected_source_ids = (
+            set(selected.source_ids)
+            | set(selected.excluded_source_ids)
+            | ({selected.source_id} if selected.source_id is not None else set())
+        )
+        unavailable = bool(
+            (selected_tag_keys - known_tag_keys)
+            or (selected_source_ids - known_source_ids)
+        )
+        response = content_response(
+            request,
+            templates,
+            "feed.html",
+            {
+                "page": page,
+                "tags": tags,
+                "sources": sources,
+                "filters": _feed_filter_values(selected),
+                "feed_query_string": _feed_query_string(selected),
+                "saved_filters": store.list_saved_feed_filters(),
+                "history": feed_history_state(store),
+                "filter_notice": notice,
+                "unavailable_filter": unavailable,
             },
         )
         response.status_code = status_code
@@ -280,21 +339,145 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         store: Repository = Depends(authenticated),
     ) -> Response:
-        query = parse_post_query(
-            _multi_value_mapping(request.query_params.multi_items())
+        query = (
+            parse_post_query(_multi_value_mapping(request.query_params.multi_items()))
+            if request.query_params
+            else store.get_last_feed_filter()
         )
-        page = query_posts(store, query)
-        return content_response(
-            request,
-            templates,
-            "feed.html",
-            {
-                "page": page,
-                "tags": store.list_tags(),
-                "sources": store.list_sources(),
-                "filters": request.query_params,
-            },
-        )
+        return feed_response(request, store, query)
+
+    @app.post("/feed/filters/apply")
+    async def apply_feed_filters_post(
+        request: Request,
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        form = await request.form()
+        values = _multi_value_mapping(form.multi_items())
+        secure_form(request, _mapping_value(values, "csrf_token"))
+        query = parse_post_query(values)
+        await run_in_threadpool(apply_feed_filter, store, query)
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/feed/filters/save")
+    async def save_feed_filter_post(
+        request: Request,
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        form = await request.form()
+        values = _multi_value_mapping(form.multi_items())
+        secure_form(request, _mapping_value(values, "csrf_token"))
+        query = parse_post_query(values)
+        try:
+            await run_in_threadpool(
+                save_feed_filter,
+                store,
+                _mapping_value(values, "name"),
+                query,
+                replace_existing=_mapping_value(values, "replace") == "on",
+            )
+        except ValueError:
+            return await run_in_threadpool(
+                feed_response,
+                request,
+                store,
+                query,
+                notice=(
+                    "Не удалось сохранить фильтр. Проверьте название и подтвердите "
+                    "замену совпадающего имени."
+                ),
+                status_code=400,
+            )
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/feed/filters/{filter_id}/apply")
+    def apply_saved_feed_filter_post(
+        filter_id: int,
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            apply_saved_feed_filter(store, filter_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=404, detail="Saved feed filter not found."
+            ) from None
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/feed/filters/apply-saved")
+    def apply_selected_saved_feed_filter_post(
+        request: Request,
+        saved_filter_id: int = Form(),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            apply_saved_feed_filter(store, saved_filter_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=404, detail="Saved feed filter not found."
+            ) from None
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/feed/actions/undo")
+    def undo_feed_action_post(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        return_to: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        limit = cast(Settings, request.app.state.settings).pin_limit_per_source
+        result = undo_feed_action(store, limit_per_source=limit)
+        if result == "conflict":
+            return feed_response(
+                request,
+                store,
+                notice="Нельзя отменить действие: закрепление превысит лимит.",
+                status_code=409,
+            )
+        if result == "stale":
+            return feed_response(
+                request,
+                store,
+                notice=(
+                    "Цель действия изменилась или недоступна; устаревшая запись "
+                    "удалена."
+                ),
+                status_code=409,
+            )
+        return RedirectResponse(_validated_feed_return_to(return_to), status_code=303)
+
+    @app.post("/feed/actions/redo")
+    def redo_feed_action_post(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        return_to: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        limit = cast(Settings, request.app.state.settings).pin_limit_per_source
+        result = redo_feed_action(store, limit_per_source=limit)
+        if result == "conflict":
+            return feed_response(
+                request,
+                store,
+                notice="Нельзя повторить действие: закрепление превысит лимит.",
+                status_code=409,
+            )
+        if result == "stale":
+            return feed_response(
+                request,
+                store,
+                notice=(
+                    "Цель действия изменилась или недоступна; устаревшая запись "
+                    "удалена."
+                ),
+                status_code=409,
+            )
+        return RedirectResponse(_validated_feed_return_to(return_to), status_code=303)
 
     @app.post("/posts/{source_id}/{message_id}/bookmark")
     def bookmark_post(
@@ -302,12 +485,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message_id: int,
         request: Request,
         present: str | None = Form(None),
+        history_scope: str = Form(""),
+        return_to: str | None = Form(None),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
-        set_bookmark(store, source_id, message_id, present == "on")
-        return RedirectResponse("/", status_code=303)
+        target, from_collection = _validated_feed_action_context(
+            store, history_scope, return_to
+        )
+        if from_collection:
+            set_bookmark(store, source_id, message_id, present == "on")
+        else:
+            apply_feed_bookmark(store, source_id, message_id, present == "on")
+        return RedirectResponse(target, status_code=303)
 
     @app.post("/posts/{source_id}/{message_id}/pin")
     def pin_post(
@@ -316,37 +507,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         expires_at: str | None = Form(None),
         present: str | None = Form(None),
+        history_scope: str = Form(""),
         return_to: str | None = Form(None),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
+        target, from_collection = _validated_feed_action_context(
+            store, history_scope, return_to
+        )
         try:
             if present == "on":
-                store.set_pin(
-                    source_id,
-                    message_id,
-                    expires_at=parse_pin_expiration(expires_at),
-                    limit_per_source=cast(
-                        Settings, request.app.state.settings
-                    ).pin_limit_per_source,
-                )
+                expiration = parse_pin_expiration(expires_at)
+                limit = cast(Settings, request.app.state.settings).pin_limit_per_source
+                if from_collection:
+                    store.set_pin(
+                        source_id,
+                        message_id,
+                        expires_at=expiration,
+                        limit_per_source=limit,
+                    )
+                else:
+                    apply_feed_pin(
+                        store,
+                        source_id,
+                        message_id,
+                        present=True,
+                        expires_at=expiration,
+                        limit_per_source=limit,
+                    )
             else:
-                store.remove_pin(source_id, message_id)
+                if from_collection:
+                    store.remove_pin(source_id, message_id)
+                else:
+                    apply_feed_pin(
+                        store,
+                        source_id,
+                        message_id,
+                        present=False,
+                        expires_at=None,
+                        limit_per_source=cast(
+                            Settings, request.app.state.settings
+                        ).pin_limit_per_source,
+                    )
         except ValueError:
             raise HTTPException(
                 status_code=400, detail="Unable to update the pin."
             ) from None
-        target = "/"
-        if return_to:
-            parts = return_to.split("/")
-            if (
-                len(parts) == 3
-                and parts[1] == "collections"
-                and parts[2].isdecimal()
-                and int(parts[2]) > 0
-            ):
-                target = return_to
         return RedirectResponse(target, status_code=303)
 
     @app.get("/collections", response_class=HTMLResponse)
@@ -537,6 +744,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tag_id: int | None = Form(None),
         tag_name: str | None = Form(None),
         present: str | None = Form(None),
+        return_to: str | None = Form(None),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
@@ -546,8 +754,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             selected_tag_id = ensure_tag(store, tag_name).id
         if selected_tag_id is None:
             raise HTTPException(status_code=400, detail="A tag is required.")
-        set_manual_tag(store, source_id, message_id, selected_tag_id, present == "on")
-        return RedirectResponse("/", status_code=303)
+        try:
+            apply_feed_tag(
+                store,
+                source_id,
+                message_id,
+                selected_tag_id,
+                present=present == "on",
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Unable to update the post tag."
+            ) from None
+        return RedirectResponse(_validated_feed_return_to(return_to), status_code=303)
+
+    @app.post("/posts/{source_id}/{message_id}/tags/{tag_id}/remove")
+    def remove_feed_tag_post(
+        source_id: str,
+        message_id: int,
+        tag_id: int,
+        request: Request,
+        return_to: str | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            remove_feed_tag(store, source_id, message_id, tag_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Unable to remove the post tag."
+            ) from None
+        target = _validated_feed_return_to(return_to)
+        return RedirectResponse(target, status_code=303)
 
     @app.post("/posts/{source_id}/{message_id}/tags/{tag_id}/block")
     def block_context_tag_post(
@@ -1578,6 +1817,100 @@ def _mapping_value(values: dict[str, str | tuple[str, ...]], name: str) -> str:
     if isinstance(value, str):
         return value
     return value[-1] if value else ""
+
+
+def _feed_filter_values(query: PostQuery) -> dict[str, object]:
+    sources = list(query.source_ids)
+    if query.source_id is not None and query.source_id not in sources:
+        sources.insert(0, query.source_id)
+    return {
+        "q": query.text or "",
+        "sources": sources,
+        "excluded_sources": list(query.excluded_source_ids),
+        "from": _local_datetime_value(query.published_from),
+        "to": _local_datetime_value(query.published_to),
+        "tags": ", ".join(query.tag_keys),
+        "excluded_tags": ", ".join(query.excluded_tag_keys),
+        "tag_count": query.tag_count or "",
+        "bookmark_state": query.bookmark_state,
+        "pin_state": query.pin_state,
+    }
+
+
+def _feed_query_string(query: PostQuery) -> str:
+    values = _feed_filter_values(query)
+    parameters: list[tuple[str, str]] = []
+    for key in (
+        "q",
+        "tags",
+        "excluded_tags",
+        "from",
+        "to",
+        "tag_count",
+        "bookmark_state",
+        "pin_state",
+    ):
+        value = values[key]
+        if isinstance(value, str) and value:
+            parameters.append((key, value))
+    for key in ("sources", "excluded_sources"):
+        source_values = values[key]
+        if isinstance(source_values, list):
+            parameter = "sources" if key == "sources" else "excluded_sources"
+            parameters.extend((parameter, source_id) for source_id in source_values)
+    return urlencode(parameters)
+
+
+def _local_datetime_value(value: str | None) -> str:
+    if value is None:
+        return ""
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed.astimezone().strftime("%Y-%m-%dT%H:%M")
+
+
+def _validated_feed_return_to(value: str | None) -> str:
+    if value is None:
+        return "/"
+    parts = urlsplit(value)
+    if (
+        not value.startswith("/")
+        or parts.scheme
+        or parts.netloc
+        or parts.path != "/"
+        or parts.query
+        or parts.fragment
+    ):
+        raise HTTPException(status_code=400, detail="Invalid feed return path.")
+    return value
+
+
+def _validated_feed_action_context(
+    store: Repository, history_scope: str, return_to: str | None
+) -> tuple[str, bool]:
+    if history_scope == "feed" or (
+        not history_scope and (return_to is None or urlsplit(return_to).path == "/")
+    ):
+        return _validated_feed_return_to(return_to), False
+    if history_scope not in {"", "collection"} or return_to is None:
+        raise HTTPException(status_code=400, detail="Invalid action context.")
+    parts = urlsplit(return_to)
+    segments = parts.path.strip("/").split("/")
+    if (
+        parts.scheme
+        or parts.netloc
+        or parts.query
+        or parts.fragment
+        or len(segments) != 2
+        or segments[0] != "collections"
+        or not segments[1].isdecimal()
+        or int(segments[1]) < 1
+    ):
+        raise HTTPException(status_code=400, detail="Invalid action context.")
+    try:
+        store.get_collection(int(segments[1]))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Collection not found.") from None
+    return return_to, True
 
 
 def _optional_positive_id(value: str) -> int | None:

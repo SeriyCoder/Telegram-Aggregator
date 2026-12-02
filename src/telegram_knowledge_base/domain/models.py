@@ -236,6 +236,32 @@ class PostQuery:
     bookmark_state: Literal["all", "bookmarked", "not_bookmarked"] = "all"
     pin_state: Literal["all", "pinned", "not_pinned"] = "all"
     collection_tag_keys: tuple[str, ...] = ()
+    excluded_tag_keys: tuple[str, ...] = ()
+    excluded_source_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SavedFeedFilter:
+    id: int
+    name: str
+    criteria: PostQuery
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class FeedHistoryState:
+    can_undo: bool
+    can_redo: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SystemSourceTag:
+    source_id: str
+    title: str
+
+    @property
+    def label(self) -> str:
+        return f"Источник: {self.title}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +294,7 @@ class PostRecord:
     blocked_hashtags: tuple[str, ...] = ()
     pinned: bool = False
     collection_tags: tuple[str, ...] = ()
+    system_source_tag: SystemSourceTag | None = None
 
 
 @dataclass(frozen=True, slots=True)

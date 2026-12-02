@@ -11,6 +11,7 @@ FormValue = str | Sequence[str]
 
 def parse_post_query(values: Mapping[str, FormValue]) -> PostQuery:
     raw_sources = _form_values(values, "sources")
+    raw_excluded_sources = _form_values(values, "excluded_sources")
     raw_collection_tags = _form_value(values, "collection_tags")
     bookmark_state = _bookmark_state(values)
     pin_state = _pin_state(values)
@@ -33,6 +34,12 @@ def parse_post_query(values: Mapping[str, FormValue]) -> PostQuery:
             limit=50,
             cursor=_form_value(values, "cursor") or None,
             source_ids=raw_sources,
+            excluded_tag_keys=tuple(
+                part.strip()
+                for part in _form_value(values, "excluded_tags").split(",")
+                if part.strip()
+            ),
+            excluded_source_ids=raw_excluded_sources,
             bookmark_state=bookmark_state,
             pin_state=pin_state,
         )

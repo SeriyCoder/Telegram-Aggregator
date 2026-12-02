@@ -100,6 +100,22 @@ def test_collection_filter_form_parses_multiple_sources_and_bookmark_state() -> 
     assert query.bookmark_state == "not_bookmarked"
 
 
+def test_feed_filter_form_parses_inclusion_exclusion_and_source_ids() -> None:
+    query = parse_post_query(
+        {
+            "tags": "Python, новости,python",
+            "excluded_tags": "реклама, реклама",
+            "sources": ("1001", "1002", "1001"),
+            "excluded_sources": ("1003",),
+        }
+    )
+
+    assert query.tag_keys == ("python", "новости")
+    assert query.excluded_tag_keys == ("реклама",)
+    assert query.source_ids == ("1001", "1002")
+    assert query.excluded_source_ids == ("1003",)
+
+
 def test_pin_expiration_converts_local_datetime_to_utc() -> None:
     from datetime import UTC, datetime
 

@@ -32,15 +32,30 @@ def validate_query(query: PostQuery) -> PostQuery:
     if not 1 <= query.limit <= 500:
         raise ValueError("The page size must be between 1 and 500.")
     source_id = query.source_id
-    if source_id is not None and not source_id.strip():
-        raise ValueError("The source identifier is invalid.")
+    if source_id is not None:
+        if not isinstance(source_id, str):
+            raise ValueError("The source identifier is invalid.")
+        source_id = source_id.strip()
+        if not source_id:
+            raise ValueError("The source identifier is invalid.")
     source_ids: list[str] = []
     for raw_source_id in query.source_ids:
+        if not isinstance(raw_source_id, str):
+            raise ValueError("The source identifier is invalid.")
         source_id_value = raw_source_id.strip()
         if not source_id_value:
             raise ValueError("The source identifier is invalid.")
         if source_id_value not in source_ids:
             source_ids.append(source_id_value)
+    excluded_source_ids: list[str] = []
+    for raw_source_id in query.excluded_source_ids:
+        if not isinstance(raw_source_id, str):
+            raise ValueError("The source identifier is invalid.")
+        source_id_value = raw_source_id.strip()
+        if not source_id_value:
+            raise ValueError("The source identifier is invalid.")
+        if source_id_value not in excluded_source_ids:
+            excluded_source_ids.append(source_id_value)
     if query.published_from is not None:
         _timestamp(query.published_from)
     if query.published_to is not None:
@@ -61,6 +76,8 @@ def validate_query(query: PostQuery) -> PostQuery:
     def normalized_keys(raw_keys: tuple[str, ...]) -> tuple[str, ...]:
         keys: list[str] = []
         for raw_key in raw_keys:
+            if not isinstance(raw_key, str):
+                raise ValueError("A tag name is invalid.")
             key = normalize_tag_key(raw_key)
             if key not in keys:
                 keys.append(key)
@@ -81,6 +98,8 @@ def validate_query(query: PostQuery) -> PostQuery:
         bookmark_state=query.bookmark_state,
         pin_state=query.pin_state,
         collection_tag_keys=normalized_keys(query.collection_tag_keys),
+        excluded_tag_keys=normalized_keys(query.excluded_tag_keys),
+        excluded_source_ids=tuple(excluded_source_ids),
     )
 
 

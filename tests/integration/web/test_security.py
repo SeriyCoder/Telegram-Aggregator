@@ -1,3 +1,4 @@
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -632,3 +633,61 @@ def test_folder_browse_requires_authentication_csrf_and_origin(
     for response in (missing_token, foreign):
         assert response.status_code in {400, 403}
     assert calls == []
+
+
+def test_feed_workspace_mutations_require_auth_csrf_origin_without_side_effects(
+    client: TestClient, web_database: Path
+) -> None:
+    marker = "synthetic-private-filter-marker"
+    mutations = (
+        ("/feed/filters/apply", {"tags": marker}),
+        ("/feed/filters/save", {"name": marker, "tags": marker}),
+        ("/feed/actions/undo", {}),
+        ("/feed/actions/redo", {}),
+        ("/posts/1001/1/tags/1/remove", {}),
+    )
+
+    def private_counts() -> tuple[int, int]:
+        with sqlite3.connect(web_database) as connection:
+            bookmarks = connection.execute("SELECT COUNT(*) FROM bookmarks").fetchone()[
+                0
+            ]
+            assignments = connection.execute(
+                "SELECT COUNT(*) FROM tag_assignments"
+            ).fetchone()[0]
+        return int(bookmarks), int(assignments)
+
+    before = private_counts()
+    for path, data in mutations:
+        unauthenticated = client.post(path, data=data, follow_redirects=False)
+        assert unauthenticated.status_code in {302, 303}
+        assert marker not in unauthenticated.text
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    page = client.get("/")
+    token = csrf_token(page.text)
+    for path, data in mutations:
+        missing_token = client.post(
+            path,
+            data=data,
+            headers={"Origin": "http://127.0.0.1:8765"},
+        )
+        foreign_origin = client.post(
+            path,
+            data={**data, "csrf_token": token},
+            headers={"Origin": "https://evil.invalid"},
+        )
+        assert missing_token.status_code == 403
+        assert foreign_origin.status_code == 403
+        assert marker not in missing_token.text + foreign_origin.text
+
+    assert private_counts() == before

@@ -488,6 +488,7 @@ def test_collection_snapshot_changes_only_after_manual_refresh(
     )
     assert pin.status_code == 303
     assert pin.headers["location"] == collection_url
+    assert not Repository(web_database).feed_history_state().can_undo
 
 
 def test_tag_and_rule_forms_update_visible_feed(client: TestClient) -> None:
@@ -1648,3 +1649,351 @@ def test_browse_busy_or_unavailable_dialog_is_reported_safely(
     assert "Окно выбора папки уже открыто." in busy_response.text
     assert broken_response.status_code == 503
     assert "Не удалось открыть окно выбора папки." in broken_response.text
+
+
+def test_feed_exposes_exclusions_saved_filters_history_and_system_source_tags(
+    client: TestClient,
+) -> None:
+    _setup_session(client)
+
+    page = client.get("/")
+
+    assert page.status_code == 200
+    assert 'name="excluded_tags"' in page.text
+    assert 'name="excluded_sources"' in page.text
+    assert 'name="sources"' in page.text
+    assert "Сохранённые фильтры" in page.text
+    assert "Назад" in page.text
+    assert "Вперёд" in page.text
+    assert "Источник:" in page.text
+
+
+def test_applied_and_named_feed_filters_survive_logout_and_login(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import PostQuery
+
+    repository = Repository(web_database)
+    collection = repository.create_collection(
+        "Independent snapshot", criteria=PostQuery(source_ids=("1001",))
+    )
+    repository.refresh_collection(collection.id)
+    snapshot = [
+        (record.source_id, record.post.message_id)
+        for record in repository.query_collection(collection.id).items
+    ]
+    token = _setup_session(client)
+    criteria = {
+        "tags": "python",
+        "excluded_tags": "реклама",
+        "sources": ["1001", "1002"],
+        "excluded_sources": ["1002"],
+    }
+
+    applied = client.post(
+        "/feed/filters/apply",
+        data={**criteria, "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert applied.status_code == 303
+
+    saved = client.post(
+        "/feed/filters/save",
+        data={**criteria, "name": "Только Python", "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert saved.status_code == 303
+    assert "Только Python" in client.get("/").text
+
+    selected = client.post(
+        "/feed/filters/1/apply",
+        data={"csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert selected.status_code == 303
+
+    client.get("/logout")
+    login = client.get("/login")
+    authenticated = client.post(
+        "/login",
+        data={
+            "password": "local-only-password",
+            "csrf_token": csrf_token(login.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert authenticated.status_code == 303
+
+    restored = client.get("/")
+    assert re.search(r'name="tags"[^>]*value="python"', restored.text)
+    assert re.search(r'name="excluded_tags"[^>]*value="реклама"', restored.text)
+    assert "Только Python" in restored.text
+    assert [
+        (record.source_id, record.post.message_id)
+        for record in repository.query_collection(collection.id).items
+    ] == snapshot
+
+    clear = client.post(
+        "/feed/filters/apply",
+        data={"csrf_token": csrf_token(restored.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert clear.status_code == 303
+    client.get("/logout")
+    login = client.get("/login")
+    client.post(
+        "/login",
+        data={
+            "password": "local-only-password",
+            "csrf_token": csrf_token(login.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    cleared = client.get("/")
+    assert re.search(r'name="tags"[^>]*value=""', cleared.text)
+    assert re.search(r'name="excluded_tags"[^>]*value=""', cleared.text)
+
+
+def test_get_navigation_does_not_replace_the_last_explicit_feed_filter(
+    client: TestClient,
+) -> None:
+    token = _setup_session(client)
+    applied = client.post(
+        "/feed/filters/apply",
+        data={"tags": "python", "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert applied.status_code == 303
+
+    direct_query = client.get("/?tags=not-saved")
+    assert direct_query.status_code == 200
+    explicit_state = client.get("/")
+
+    assert re.search(r'name="tags"[^>]*value="python"', explicit_state.text)
+
+
+def test_feed_actions_undo_and_redo_bookmark_pin_and_tag_removal(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import PostQuery
+
+    repository = Repository(web_database)
+    tag = repository.create_tag("Undo tag", "undo tag", None)
+    repository.set_manual_tag("1001", 1, tag.id, True)
+    token = _setup_session(client)
+    headers = {"Origin": "http://127.0.0.1:8765"}
+
+    actions = (
+        ("/posts/1001/1/bookmark", {"present": "on"}),
+        ("/posts/1001/1/pin", {"present": "on"}),
+        (f"/posts/1001/1/tags/{tag.id}/remove", {}),
+    )
+    for path, data in actions:
+        response = client.post(
+            path,
+            data={**data, "csrf_token": token},
+            headers=headers,
+        )
+        assert response.status_code == 303
+
+    record = repository.query_posts(PostQuery(source_id="1001")).items[0]
+    assert record.bookmarked is True
+    assert record.pinned is True
+    assert tag not in record.tags
+
+    for _ in range(3):
+        response = client.post(
+            "/feed/actions/undo",
+            data={"csrf_token": token},
+            headers=headers,
+        )
+        assert response.status_code == 303
+
+    record = repository.query_posts(PostQuery(source_id="1001")).items[0]
+    assert record.bookmarked is False
+    assert record.pinned is False
+    assert tag in record.tags
+
+    for _ in range(3):
+        response = client.post(
+            "/feed/actions/redo",
+            data={"csrf_token": token},
+            headers=headers,
+        )
+        assert response.status_code == 303
+
+    record = repository.query_posts(PostQuery(source_id="1001")).items[0]
+    assert record.bookmarked is True
+    assert record.pinned is True
+    assert tag not in record.tags
+
+
+def test_feed_history_is_capped_and_new_action_discards_redo(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import Post, PostQuery, Source
+
+    repository = Repository(web_database)
+    source_id = "9401"
+    repository.save_import(
+        Source(source_id, None, "History fixture", True, True),
+        [
+            Post(index, f"history item {index}", f"2026-01-0{index}T00:00:00Z")
+            for index in range(1, 5)
+        ],
+    )
+    token = _setup_session(client)
+    headers = {"Origin": "http://127.0.0.1:8765"}
+
+    for message_id in range(1, 5):
+        response = client.post(
+            f"/posts/{source_id}/{message_id}/bookmark",
+            data={"present": "on", "csrf_token": token},
+            headers=headers,
+        )
+        assert response.status_code == 303
+
+    repeated = client.post(
+        f"/posts/{source_id}/4/bookmark",
+        data={"present": "on", "csrf_token": token},
+        headers=headers,
+    )
+    assert repeated.status_code == 303
+    for _ in range(3):
+        undone = client.post(
+            "/feed/actions/undo", data={"csrf_token": token}, headers=headers
+        )
+        assert undone.status_code == 303
+    bookmarked = repository.query_posts(
+        PostQuery(source_id=source_id, bookmark_state="bookmarked")
+    ).items
+    assert [record.post.message_id for record in bookmarked] == [1]
+
+    branch = client.post(
+        f"/posts/{source_id}/1/bookmark",
+        data={"present": "off", "csrf_token": token},
+        headers=headers,
+    )
+    assert branch.status_code == 303
+    redone = client.post(
+        "/feed/actions/redo", data={"csrf_token": token}, headers=headers
+    )
+    assert redone.status_code == 303
+    assert (
+        repository.query_posts(
+            PostQuery(source_id=source_id, bookmark_state="bookmarked")
+        ).items
+        == []
+    )
+
+
+def test_feed_filter_changes_can_be_undone_and_redone(client: TestClient) -> None:
+    token = _setup_session(client)
+    headers = {"Origin": "http://127.0.0.1:8765"}
+
+    applied = client.post(
+        "/feed/filters/apply",
+        data={"tags": "python", "csrf_token": token},
+        headers=headers,
+    )
+    assert applied.status_code == 303
+    assert 'value="python"' in client.get("/").text
+
+    undone = client.post(
+        "/feed/actions/undo", data={"csrf_token": token}, headers=headers
+    )
+    assert undone.status_code == 303
+    assert 'name="tags" value=""' in client.get("/").text
+
+    redone = client.post(
+        "/feed/actions/redo", data={"csrf_token": token}, headers=headers
+    )
+    assert redone.status_code == 303
+    assert 'name="tags" value="python"' in client.get("/").text
+
+
+def test_redo_pin_keeps_history_when_pin_limit_is_temporarily_full(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, PostQuery, Source
+
+    repository = Repository(web_database)
+    repository.save_import(
+        Source("1001", None, "Synthetic", True, True),
+        [
+            Post(
+                message_id,
+                f"pin history {message_id}",
+                f"2026-02-01T00:00:{message_id % 60:02d}Z",
+            )
+            for message_id in range(200, 211)
+        ],
+    )
+    token = _setup_session(client)
+    headers = {"Origin": "http://127.0.0.1:8765"}
+
+    pinned = client.post(
+        "/posts/1001/200/pin",
+        data={"present": "on", "csrf_token": token},
+        headers=headers,
+    )
+    assert pinned.status_code == 303
+    undone = client.post(
+        "/feed/actions/undo", data={"csrf_token": token}, headers=headers
+    )
+    assert undone.status_code == 303
+
+    for message_id in range(201, 211):
+        repository.set_pin("1001", message_id, expires_at=None, limit_per_source=10)
+
+    conflicted = client.post(
+        "/feed/actions/redo", data={"csrf_token": token}, headers=headers
+    )
+    assert conflicted.status_code == 409
+    assert repository.feed_history_state().can_redo
+    assert repository.query_posts(PostQuery(source_id="1001", pin_state="pinned")).items
+    assert all(
+        record.post.message_id != 200
+        for record in repository.query_posts(
+            PostQuery(source_id="1001", pin_state="pinned")
+        ).items
+    )
+
+    repository.remove_pin("1001", 201)
+    retried = client.post(
+        "/feed/actions/redo", data={"csrf_token": token}, headers=headers
+    )
+    assert retried.status_code == 303
+    assert any(
+        record.post.message_id == 200
+        for record in repository.query_posts(
+            PostQuery(source_id="1001", pin_state="pinned")
+        ).items
+    )
+
+
+def test_undo_never_recreates_a_source_deleted_after_its_feed_action(
+    client: TestClient, web_database: Path
+) -> None:
+    repository = Repository(web_database)
+    token = _setup_session(client)
+    headers = {"Origin": "http://127.0.0.1:8765"}
+
+    changed = client.post(
+        "/posts/1001/1/bookmark",
+        data={"present": "on", "csrf_token": token},
+        headers=headers,
+    )
+    assert changed.status_code == 303
+    repository.delete_sources(["1001"])
+
+    undone = client.post(
+        "/feed/actions/undo",
+        data={"csrf_token": token},
+        headers=headers,
+    )
+
+    assert undone.status_code in {303, 409}
+    assert all(source.telegram_id != "1001" for source in repository.list_sources())
+    assert repository.list_posts("1001") == []
