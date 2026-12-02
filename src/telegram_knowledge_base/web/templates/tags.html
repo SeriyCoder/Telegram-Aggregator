@@ -4,6 +4,11 @@
   <input type="hidden" name="return_source_ids" value="{{ source_id }}">
   {% endfor %}
 {%- endmacro %}
+{% macro catalog_filters() -%}
+  <input type="hidden" name="catalog_query" value="{{ catalog_query }}">
+  <input type="hidden" name="catalog_group" value="{{ catalog_group }}">
+  <input type="hidden" name="review_state" value="{{ review_state }}">
+{%- endmacro %}
 {% macro tab_url(target) -%}
 /tags?view={{ target }}{% for source_id in selected_sources %}&amp;source={{ source_id|urlencode }}{% endfor %}
 {%- endmacro %}
@@ -171,6 +176,19 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="analysis_target" value="assignments">
     {{ source_fields() }}
+    <label>Область назначения
+      <select name="assignment_scope">
+        <option value="untagged" {% if assignment_scope == 'untagged' %}selected{% endif %}>Только без тегов (0)</option>
+        <option value="lt2" {% if assignment_scope == 'lt2' %}selected{% endif %}>Менее двух (0–1)</option>
+        <option value="lt3" {% if assignment_scope == 'lt3' %}selected{% endif %}>Менее трёх (0–2)</option>
+        <option value="all" {% if assignment_scope == 'all' %}selected{% endif %}>Перепроверить все</option>
+      </select>
+    </label>
+    <details class="help-panel compact-help assignment-scope-help">
+      <summary>Как область влияет на назначения?</summary>
+      <p>Область выбирает посты по числу уже эффективных тегов до нового назначения: одинаковый тег с несколькими причинами считается один раз. Для подходящего поста в preview попадут все подходящие пары «пост — тег».</p>
+      <p>Подготовка сохраняет область вместе со списком. Перед применением все посты списка проверяются повторно; если хотя бы один больше не подходит, весь список отклоняется без частичного применения. «Перепроверить все» добавляет найденные назначения и не удаляет старые.</p>
+    </details>
     <div class="threshold-grid">
       <label>Уверенность назначения
         <select name="minimum_confidence">
@@ -207,6 +225,33 @@
 <datalist id="catalog-tags">
   {% for tag in all_tags %}<option value="{{ tag.name }}">{% endfor %}
 </datalist>
+
+{% if imported %}
+<p class="notice" role="status">Предложения каталога сохранены. Назначения постам не создавались.</p>
+{% endif %}
+{% if import_preview %}
+<section class="panel import-preview" aria-labelledby="import-preview-heading">
+  <h2 id="import-preview-heading">Предпросмотр импорта</h2>
+  <p>Проверьте названия и совпадения. Пока ничего не сохранено и теги постам не назначены.</p>
+  <ul>
+    {% for preview_item in import_preview %}
+    <li>
+      <strong>{{ preview_item.item.name }}</strong>
+      {% if preview_item.matching_tag %}
+      — совпадение с каталогом: {{ preview_item.matching_tag }}; объединение не выполняется.
+      {% endif %}
+      · примеров: {{ preview_item.item.examples | length }}
+    </li>
+    {% endfor %}
+  </ul>
+  <form method="post" action="/tag-catalog/import/confirm">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ catalog_filters() }}
+    <textarea class="hidden-import-payload" name="catalog_json" aria-label="Проверенный JSON импорта">{{ import_payload }}</textarea>
+    <button type="submit">Подтвердить и сохранить предложения</button>
+  </form>
+</section>
+{% endif %}
 
 {% if view in ["suggestions", "rejected"] %}
 <section class="panel" id="suggestions">
@@ -249,15 +294,14 @@
       </div>
       {% endif %}
       <strong>{{ suggestion.name }}</strong>
-      <p class="muted">{{ suggestion.source_id }} · {{ suggestion.occurrences }} совпадений · покрытие {{ "%.0f"|format(suggestion.score * 100) }}%</p>
+      <p class="muted">{% if suggestion.source_id %}{{ suggestion.source_id }}{% else %}Общий каталог{% endif %} · {{ suggestion.occurrences }} совпадений · покрытие {{ "%.0f"|format(suggestion.score * 100) }}%</p>
+      {% if suggestion.definition %}<p>{{ suggestion.definition }}</p>{% endif %}
+      {% if suggestion.aliases %}<p class="muted">Варианты: {{ suggestion.aliases | join(", ") }}</p>{% endif %}
+      {% if suggestion.groups %}<p class="muted">Группы: {{ suggestion.groups | join(", ") }}</p>{% endif %}
       <details class="evidence-summary">
-        <summary>Показать примеры</summary>
-        <p class="muted">Ссылка пока открывает ленту источника, а не конкретный пост.</p>
-        {% for evidence in suggestion.evidence %}
-        <a href="/?source={{ evidence[0]|urlencode }}">источник поста {{ evidence[1] }}</a>{% if not loop.last %}, {% endif %}
-        {% else %}
-        <span class="muted">Примеры не сохранены.</span>
-        {% endfor %}
+        <summary>Основания и проверка</summary>
+        <p class="muted">{% if suggestion.evidence_complete %}Посты и точные фрагменты сохранены.{% else %}Для старого или импортированного без примеров предложения оснований может не быть.{% endif %}</p>
+        <a href="/tag-suggestions/{{ suggestion.id }}/evidence">Открыть посты-основания</a>
       </details>
     </div>
     {% if view == "suggestions" %}
@@ -267,8 +311,23 @@
       <label>Имя в базе тегов
         <input name="name" value="{{ suggestion.name }}" required list="catalog-tags">
       </label>
-      <button type="submit">Добавить в базу</button>
+      <button type="submit" name="decision" value="create">Создать тег</button>
     </form>
+    <a class="button secondary" href="/tags?view=suggestions&amp;merge_suggestion={{ suggestion.id }}{% for source_id in selected_sources %}&amp;source={{ source_id|urlencode }}{% endfor %}">Объединить с существующим</a>
+    {% if merge_suggestion_id == suggestion.id %}
+    <form class="suggestion-form merge-suggestion-form" method="post" action="/tag-suggestions/{{ suggestion.id }}/approve">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ preserved_sources() }}
+      <input type="hidden" name="decision" value="merge">
+      <input type="hidden" name="name" value="{{ suggestion.name }}">
+      <label>Целевой тег
+        <select name="merge_tag_id" required>
+          {% for tag in all_tags %}<option value="{{ tag.id }}">{{ tag.name }}</option>{% endfor %}
+        </select>
+      </label>
+      <button type="submit">Подтвердить объединение</button>
+    </form>
+    {% endif %}
     <form method="post" action="/tag-suggestions/{{ suggestion.id }}/reject">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       {{ preserved_sources() }}
@@ -305,7 +364,7 @@
 <section class="panel">
   <details class="help-panel assignment-preview">
     <summary>Назначения для источника {{ run.source_id }} · пар «тег — публикация»: {{ preview_count }}</summary>
-    <p class="muted">Последний анализ · уверенность назначения ≥ {{ "%.0f"|format(run.minimum_confidence * 100) }}%</p>
+    <p class="muted">Последний анализ · область: {% if run.assignment_scope == "untagged" %}без тегов (0){% elif run.assignment_scope == "lt2" %}менее двух (0–1){% elif run.assignment_scope == "lt3" %}менее трёх (0–2){% else %}все посты{% endif %} · уверенность назначения ≥ {{ "%.0f"|format(run.minimum_confidence * 100) }}%</p>
     <p class="assignment-overview">
       Пар «тег — публикация»: <strong>{{ preview_count }}</strong>.
       {% if run.source_id in source_post_counts %}
@@ -405,6 +464,52 @@
   </details>
 </section>
 {% else %}
+{% if view == "all" %}
+<section class="panel catalog-tools">
+  <h2>Поиск и фильтры каталога</h2>
+  <form method="post" action="/tag-catalog/search?view=all">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Имя, вариант, определение или группа
+      <input name="catalog_query" value="{{ catalog_query }}" autocomplete="off">
+    </label>
+    <label>Группа
+      <select name="catalog_group">
+        <option value="">Все группы</option>
+        {% for group in catalog_groups %}
+        <option value="{{ group }}" {% if catalog_group == group %}selected{% endif %}>{{ group }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Проверка
+      <select name="review_state">
+        <option value="all" {% if review_state == "all" %}selected{% endif %}>Все</option>
+        <option value="unverified" {% if review_state == "unverified" %}selected{% endif %}>Не проверены</option>
+        <option value="verified" {% if review_state == "verified" %}selected{% endif %}>Проверены</option>
+      </select>
+    </label>
+    <button type="submit">Применить фильтры</button>
+    <a class="button secondary" href="/tags?view=all">Сбросить</a>
+  </form>
+</section>
+<section class="panel catalog-import">
+  <div class="section-heading">
+    <div><p class="eyebrow">Локальная структура JSON</p><h2>Импорт предложений каталога</h2></div>
+    <details class="help-panel">
+      <summary>Как работает импорт?</summary>
+      <p>Вставьте JSON-пакет до 2 МиБ и 1000 тегов. Разрешены только имена, варианты, определения, группы и ссылки на примеры. Для каждого примера нужен сохранённый пост и дословный фрагмент.</p>
+      <p>Сначала откроется preview. Только отдельное подтверждение сохранит предложения; совпадения с каталогом не объединяются, а назначения постам не меняются. Текст примера не копируется в базу.</p>
+    </details>
+  </div>
+  <form method="post" action="/tag-catalog/import/preview">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ catalog_filters() }}
+    <label>JSON-каталог
+      <textarea name="catalog_json" rows="8" required spellcheck="false"></textarea>
+    </label>
+    <button type="submit">Проверить и показать preview</button>
+  </form>
+</section>
+{% endif %}
 <section class="panel manual-tag-panel">
   <div class="section-heading">
     <div>
@@ -438,6 +543,72 @@
   <p>«Удалить тег» удаляет его из базы, а также связанные правила и назначения; сами посты остаются.</p>
 </details>
 <section class="card-grid">
+  {% if view == "all" %}
+  {% for entry in catalog_entries %}
+  {% set tag = entry.tag %}
+  <article class="tag-card catalog-card" id="tag-{{ tag.id }}">
+    <h2>{{ tag.name }}</h2>
+    <p class="muted">{% if tag.verified %}Проверен{% else %}Не проверен{% endif %} · ключ: {{ tag.key }}</p>
+    <details class="evidence-summary">
+      <summary>Что такое ключ?</summary>
+      <p class="muted">Ключ «{{ tag.key }}» создаётся автоматически для поиска совпадающего тега без учёта регистра. Это не второй тег.</p>
+    </details>
+    <form method="post" action="/tags/{{ tag.id }}/catalog?view=all">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ catalog_filters() }}
+      <label>Определение
+        <textarea name="definition" rows="3">{{ tag.definition }}</textarea>
+      </label>
+      <label>Варианты названия — по одному на строку
+        <textarea name="aliases" rows="3">{{ entry.aliases | join("\n") }}</textarea>
+      </label>
+      <label>Группы — по одной на строку
+        <textarea name="groups" rows="2">{{ entry.groups | join("\n") }}</textarea>
+      </label>
+      <label class="check-row"><input type="checkbox" name="verified" {% if tag.verified %}checked{% endif %}> Проверено мной</label>
+      <button type="submit">Сохранить каталог</button>
+    </form>
+    <h3>Примеры</h3>
+    <ul class="catalog-examples">
+      {% for example in entry.examples %}
+      <li>
+        <a href="/?source={{ example.source_id | urlencode }}">Источник {{ example.source_id }} · пост {{ example.message_id }}</a>:
+        <q>{{ example.text }}</q>
+        <form class="inline-form" method="post" action="/tag-examples/{{ example.id }}/delete">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="tag_id" value="{{ tag.id }}">
+          {{ catalog_filters() }}
+          <button type="submit" class="danger">Удалить пример</button>
+        </form>
+      </li>
+      {% else %}
+      <li class="muted">Сохранённых примеров пока нет.</li>
+      {% endfor %}
+    </ul>
+    <details class="add-catalog-example">
+      <summary>Добавить пример из сохранённого поста</summary>
+      <form method="post" action="/tags/{{ tag.id }}/examples?view=all">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {{ catalog_filters() }}
+        <label>Источник
+          <select name="source_id" required>
+            {% for source in sources %}<option value="{{ source.telegram_id }}">{{ source.title }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>ID поста<input type="number" name="message_id" min="1" required></label>
+        <label>Дословный фрагмент поста<textarea name="fragment" rows="2" required></textarea></label>
+        <button type="submit">Добавить пример</button>
+      </form>
+    </details>
+    <form method="post" action="/tags/{{ tag.id }}/delete">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="danger">Удалить тег</button>
+    </form>
+  </article>
+  {% else %}
+  <p class="empty">Каталог не содержит тегов, подходящих под эти фильтры.</p>
+  {% endfor %}
+  {% else %}
   {% for tag in tags %}
   <article class="tag-card" id="tag-{{ tag.id }}">
     <h2>{{ tag.name }}</h2>
@@ -453,6 +624,7 @@
   {% else %}
   <p class="empty">{% if view == "mine" %}У постов пока нет вручную добавленных тегов.{% else %}База тегов пуста. Создайте первый тег вручную или откройте «Предложения тегов».{% endif %}</p>
   {% endfor %}
+  {% endif %}
 </section>
 {% endif %}
 {% endblock %}

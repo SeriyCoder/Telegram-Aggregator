@@ -97,6 +97,56 @@ def query_posts(store: KnowledgeStore, query: PostQuery) -> PostPage:
     return store.query_posts(validate_query(query))
 
 
+def update_tag_catalog(
+    store: KnowledgeStore,
+    tag_id: int,
+    definition: str,
+    aliases_text: str,
+    groups_text: str,
+    verified: bool,
+) -> Tag:
+    _positive(tag_id, "tag")
+    aliases = _normalized_catalog_values(aliases_text)
+    groups = _normalized_catalog_values(groups_text)
+    return store.update_tag_catalog(
+        tag_id,
+        definition.strip(),
+        aliases,
+        groups,
+        verified,
+    )
+
+
+def add_tag_example(
+    store: KnowledgeStore,
+    tag_id: int,
+    source_id: str,
+    message_id: int,
+    fragment: str,
+) -> int:
+    _positive(tag_id, "tag")
+    if not source_id.strip():
+        raise ValueError("The source identifier is invalid.")
+    _positive(message_id, "message")
+    return store.add_tag_example_fragment(tag_id, source_id, message_id, fragment)
+
+
+def delete_tag_example(store: KnowledgeStore, example_id: int) -> None:
+    _positive(example_id, "tag example")
+    store.delete_tag_example(example_id)
+
+
+def _normalized_catalog_values(value: str) -> tuple[tuple[str, str], ...]:
+    result: dict[str, str] = {}
+    for raw_value in value.splitlines():
+        if not raw_value.strip():
+            continue
+        display_value = normalize_phrase(raw_value)
+        key = normalize_tag_key(display_value)
+        result.setdefault(key, display_value)
+    return tuple((name, key) for key, name in result.items())
+
+
 def _positive(value: int, label: str) -> None:
     if value < 1:
         raise ValueError(f"The {label} identifier is invalid.")

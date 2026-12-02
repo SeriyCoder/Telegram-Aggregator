@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from web_helpers import csrf_token
 
@@ -279,3 +280,83 @@ def test_hashtag_backfill_requires_csrf_and_loopback_origin_without_echoing_cont
     assert private_marker not in missing_token.text + foreign_origin.text
     record = repository.query_posts(PostQuery(source_id="900012")).items[0]
     assert record.tag_origins == origins_before
+
+
+def test_catalog_import_and_evidence_review_require_authentication(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    repository = Repository(web_database)
+    before_tags = repository.list_tags()
+    before_posts = repository.count_posts()
+    private_marker = "SyntheticPrivateImportMarker"
+
+    import_response = client.post(
+        "/tag-catalog/import/preview",
+        data={"catalog_json": '{"tags":[{"name":"' + private_marker + '"}]}'},
+        follow_redirects=False,
+    )
+    review_response = client.post(
+        "/tag-suggestions/1/evidence/review",
+        data={"evidence_ids": ["1001:1"], "decision": "correct"},
+        follow_redirects=False,
+    )
+
+    for response in (import_response, review_response):
+        assert response.status_code == 303
+        assert response.headers["location"] in {"/login", "/setup"}
+        assert private_marker not in response.text
+    assert repository.list_tags() == before_tags
+    assert repository.count_posts() == before_posts
+
+
+def test_catalog_import_and_evidence_review_require_csrf_and_loopback_origin(
+    client: TestClient,
+    web_database: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    repository = Repository(web_database)
+    before_tags = repository.list_tags()
+    private_marker = "SyntheticPrivateImportMarker"
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    page = client.get("/tags?view=all")
+    token = csrf_token(page.text)
+    private_payload = '{"tags":[{"name":"' + private_marker + '"}]}'
+
+    missing_token = client.post(
+        "/tag-catalog/import/preview",
+        data={"catalog_json": private_payload},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/tag-catalog/import/preview",
+        data={"catalog_json": private_payload, "csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+    invalid_review = client.post(
+        "/tag-suggestions/1/evidence/review",
+        data={
+            "evidence_ids": ["1001:1"],
+            "decision": "correct",
+            "csrf_token": token,
+        },
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    for response in (missing_token, foreign_origin, invalid_review):
+        assert response.status_code in {400, 403}
+        assert private_marker not in response.text
+    assert private_marker not in caplog.text
+    assert repository.list_tags() == before_tags

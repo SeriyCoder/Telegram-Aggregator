@@ -461,6 +461,74 @@ def test_multiple_selected_tags_are_combined_with_or(
     }
 
 
+def test_feed_coverage_counts_unique_effective_tags_before_pagination(
+    repository: Repository,
+) -> None:
+    source_id = "9001"
+    alpha = repository.create_tag("Alpha", "alpha", None)
+    repository.create_tag_rule(alpha.id, "alpha")
+    repository.save_import(
+        Source(source_id, None, "Synthetic coverage", True, True),
+        [
+            Post(1, "#alpha #beta #gamma", "2026-01-01T00:00:00Z"),
+            Post(2, "#alpha #beta", "2026-01-02T00:00:00Z"),
+            Post(3, "#alpha", "2026-01-03T00:00:00Z"),
+            Post(4, "plain post with no topic", "2026-01-04T00:00:00Z"),
+            Post(5, "another plain post", "2026-01-05T00:00:00Z"),
+        ],
+    )
+    repository.set_manual_tag(source_id, 1, alpha.id, True)
+    repository.process_saved_hashtags_for_source(source_id)
+    run = repository.save_tagging_analysis(
+        source_id,
+        "test-engine",
+        0.65,
+        None,
+        [TagAssignment(source_id, 1, alpha.id, TagOrigin.CONTEXT, 0.95)],
+    )
+    assert repository.apply_tagging_run(run.id) == 1
+
+    expected_ids = {
+        "0": {4, 5},
+        "1": {3},
+        "2": {2},
+        "3+": {1},
+    }
+    for bucket, message_ids in expected_ids.items():
+        page = repository.query_posts(PostQuery(source_id=source_id, tag_count=bucket))
+        assert {record.post.message_id for record in page.items} == message_ids
+
+    record = repository.query_posts(
+        PostQuery(source_id=source_id, tag_count="3+")
+    ).items[0]
+    alpha_origins = next(
+        effective.origins
+        for effective in record.tag_origins
+        if effective.tag_id == alpha.id
+    )
+    assert alpha_origins == {
+        TagOrigin.MANUAL,
+        TagOrigin.RULE,
+        TagOrigin.CONTEXT,
+        TagOrigin.HASHTAG,
+    }
+
+    first_page = repository.query_posts(
+        PostQuery(source_id=source_id, tag_count="0", limit=1)
+    )
+    assert {record.post.message_id for record in first_page.items} == {5}
+    assert first_page.next_cursor is not None
+    second_page = repository.query_posts(
+        PostQuery(
+            source_id=source_id,
+            tag_count="0",
+            limit=1,
+            cursor=first_page.next_cursor,
+        )
+    )
+    assert {record.post.message_id for record in second_page.items} == {4}
+
+
 def test_full_text_search_handles_cyrillic_case_and_and_tokens(
     knowledge_repository: Repository,
 ) -> None:
@@ -694,6 +762,177 @@ def test_selected_suggestions_are_rejected_atomically(
             "1001", status="rejected", engine_version=None
         )
     } == {"rejected"}
+
+
+def test_catalog_metadata_search_alias_conflicts_and_exact_examples_are_atomic(
+    repository: Repository,
+) -> None:
+    source_id = "9301"
+    repository.save_import(
+        Source(source_id, None, "Synthetic catalog", True, True),
+        [Post(1, "Python offline evidence; offline evidence", "2026-01-01T00:00:00Z")],
+    )
+    primary = repository.create_tag("Research", "research", None)
+    other = repository.create_tag("Other", "other", None)
+
+    updated = repository.update_tag_catalog(
+        primary.id,
+        "Offline engineering notes",
+        (("Py systems", "py systems"),),
+        (("Technology", "technology"),),
+        True,
+    )
+    entries = repository.list_tag_catalog(
+        query="PY SYSTEMS",
+        group="technology",
+        review_state="verified",
+    )
+
+    assert updated.definition == "Offline engineering notes"
+    assert updated.verified is True
+    assert [entry.tag.id for entry in entries] == [primary.id]
+    assert entries[0].aliases == ("Py systems",)
+    assert repository.list_tag_groups() == ["Technology"]
+    with pytest.raises(ValueError):
+        repository.update_tag_catalog(
+            other.id,
+            "Must roll back",
+            (("Py systems", "py systems"),),
+            (("Unused group", "unused group"),),
+            True,
+        )
+    with pytest.raises(ValueError):
+        repository.update_tag_catalog(
+            other.id,
+            "Must also roll back",
+            (("Research", "research"),),
+            (),
+            True,
+        )
+    other_entry = next(
+        entry for entry in repository.list_tag_catalog() if entry.tag.id == other.id
+    )
+    assert other_entry.tag.definition == ""
+    assert (
+        repository.add_tag_example_fragment(
+            primary.id, source_id, 1, "offline evidence"
+        )
+        == 2
+    )
+    examples = repository.list_tag_catalog(query="offline engineering")[0].examples
+    assert [example.text for example in examples] == [
+        "offline evidence",
+        "offline evidence",
+    ]
+    for example in examples:
+        repository.delete_tag_example(example.id)
+    assert repository.list_tag_catalog(query="offline engineering")[0].examples == ()
+    repository.update_tag_catalog(
+        primary.id,
+        "Offline engineering notes",
+        (("Py systems", "py systems"),),
+        (),
+        True,
+    )
+    assert repository.list_tag_groups() == []
+
+
+def test_imported_catalog_examples_are_validated_before_any_insert(
+    repository: Repository,
+) -> None:
+    from telegram_knowledge_base.domain.models import TagImportExample, TagImportItem
+
+    source_id = "9302"
+    repository.save_import(
+        Source(source_id, None, "Synthetic imported catalog", True, True),
+        [Post(1, "A precise local fragment", "2026-01-01T00:00:00Z")],
+    )
+    invalid_items = (
+        TagImportItem(
+            "First imported topic",
+            examples=(TagImportExample(source_id, 1, "precise"),),
+        ),
+        TagImportItem(
+            "Second imported topic",
+            examples=(TagImportExample(source_id, 1, "not present"),),
+        ),
+    )
+
+    with pytest.raises(ValueError):
+        repository.create_imported_tag_suggestions(invalid_items)
+    assert repository.list_tag_suggestions(status=None) == []
+
+    valid_item = TagImportItem(
+        "Imported topic",
+        aliases=("Imported variant",),
+        definition="A local definition",
+        groups=("Research",),
+        examples=(TagImportExample(source_id, 1, "precise local fragment"),),
+    )
+    assert repository.create_imported_tag_suggestions((valid_item,)) == 1
+    suggestion = repository.list_tag_suggestions(status=None)[0]
+    evidence = repository.get_tag_evidence(suggestion.id)
+    assert suggestion.source_id is None
+    assert suggestion.origin == "imported"
+    assert evidence.complete is True
+    assert [
+        (
+            item.source_id,
+            item.message_id,
+            item.text[item.spans[0][0] : item.spans[0][1]],
+        )
+        for item in evidence.items
+    ] == [(source_id, 1, "precise local fragment")]
+    assert repository.query_posts(PostQuery(source_id=source_id)).items[0].tags == ()
+
+
+def test_evidence_review_rejects_a_mixed_valid_invalid_batch_without_changes(
+    repository: Repository,
+) -> None:
+    source_id = "9303"
+    repository.save_import(
+        Source(source_id, None, "Synthetic evidence review", True, True),
+        [
+            Post(1, "python storage first", "2026-01-01T00:00:00Z"),
+            Post(2, "python storage second", "2026-01-02T00:00:00Z"),
+        ],
+    )
+    repository.save_tagging_analysis(
+        source_id,
+        "test-engine",
+        0.65,
+        [
+            TagSuggestionCandidate(
+                "Python storage",
+                "python storage",
+                1.0,
+                2,
+                ((source_id, 1), (source_id, 2)),
+            )
+        ],
+        [],
+    )
+    suggestion = repository.list_tag_suggestions(source_id)[0]
+
+    with pytest.raises(ValueError):
+        repository.review_tag_evidence(
+            suggestion.id,
+            1,
+            [(source_id, 1), ("99999", 9)],
+            "correct",
+        )
+    assert all(
+        item.review is None for item in repository.get_tag_evidence(suggestion.id).items
+    )
+    assert (
+        repository.review_tag_evidence(
+            suggestion.id, 1, [(source_id, 1), (source_id, 2)], "correct"
+        )
+        == 2
+    )
+    assert {
+        item.review for item in repository.get_tag_evidence(suggestion.id).items
+    } == {"correct"}
 
 
 def test_selected_suggestions_are_approved_atomically_with_one_color(

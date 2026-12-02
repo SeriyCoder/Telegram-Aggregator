@@ -1,6 +1,7 @@
 import secrets
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Literal
 
 from telegram_knowledge_base.domain.filtering import validate_query
 from telegram_knowledge_base.domain.models import PostQuery
@@ -17,11 +18,26 @@ def parse_post_query(values: Mapping[str, str]) -> PostQuery:
             tag_keys=tuple(
                 part.strip() for part in raw_tags.split(",") if part.strip()
             ),
+            tag_count=_tag_count(values.get("tag_count")),
             bookmarked_only=values.get("bookmarked") == "on",
             limit=50,
             cursor=values.get("cursor") or None,
         )
     )
+
+
+def _tag_count(value: str | None) -> Literal["0", "1", "2", "3+"] | None:
+    if not value:
+        return None
+    if value == "0":
+        return "0"
+    if value == "1":
+        return "1"
+    if value == "2":
+        return "2"
+    if value == "3+":
+        return "3+"
+    raise ValueError("The tag coverage filter is invalid.")
 
 
 def validate_csrf(expected: str | None, supplied: str | None) -> None:

@@ -3,7 +3,7 @@
 
 import secrets
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
@@ -24,10 +24,12 @@ from telegram_knowledge_base.application.auth import (
 )
 from telegram_knowledge_base.application.importing import import_export_inbox
 from telegram_knowledge_base.application.knowledge import (
+    add_tag_example,
     create_filter_rule,
     create_tag_rule,
     delete_filter_rule,
     delete_tag,
+    delete_tag_example,
     delete_tag_rule,
     ensure_tag,
     query_posts,
@@ -35,16 +37,21 @@ from telegram_knowledge_base.application.knowledge import (
     set_filter_rule_enabled,
     set_manual_tag,
     set_tag_rule_enabled,
+    update_tag_catalog,
 )
 from telegram_knowledge_base.application.tagging import (
     analyze_source_tags,
     apply_tagging_run,
     approve_tag_suggestion,
     approve_tag_suggestions,
+    confirm_tag_catalog_import,
+    get_tag_evidence,
     normalize_color,
+    preview_tag_catalog_import,
     process_saved_hashtags,
     reject_tag_suggestion,
     reject_tag_suggestions,
+    review_tag_evidence,
     set_context_tag_blocked,
     set_hashtag_blocked,
 )
@@ -329,37 +336,75 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             selected_sources = [sources[0].telegram_id]
         selected_set = set(selected_sources)
         tags = store.list_manual_tags() if view == "mine" else all_tags
+        catalog_filters = getattr(request.state, "catalog_filters", {})
+        catalog_query = str(catalog_filters.get("catalog_query", ""))
+        catalog_group = str(catalog_filters.get("catalog_group", ""))
+        review_state = str(catalog_filters.get("review_state", "all"))
+        if review_state not in {"all", "verified", "unverified"}:
+            review_state = "all"
+        catalog_entries = store.list_tag_catalog(
+            query=catalog_query,
+            group=catalog_group,
+            review_state=review_state,
+        )
         rules = (
             {tag.id: store.list_tag_rules(tag.id) for tag in all_tags}
             if view == "assignments"
             else {}
         )
-        suggestions = store.list_tag_suggestions(
-            selected_sources[0] if len(selected_sources) == 1 else None,
-            status="rejected" if view == "rejected" else "pending",
-            engine_version=(
-                app.state.tagging_engine.version if view == "suggestions" else None
-            ),
-        )
-        if len(selected_sources) > 1:
+        if view == "suggestions":
+            suggestions = store.list_tag_suggestions(
+                status="pending",
+                engine_version=app.state.tagging_engine.version,
+            )
+            imported_suggestions = [
+                suggestion
+                for suggestion in store.list_tag_suggestions(status="pending")
+                if suggestion.origin == "imported"
+            ]
+            suggestions.extend(imported_suggestions)
             suggestions = [
                 suggestion
                 for suggestion in suggestions
-                if suggestion.source_id in selected_set
+                if not selected_set
+                or suggestion.source_id is None
+                or suggestion.source_id in selected_set
             ]
+        elif view == "rejected":
+            suggestions = store.list_tag_suggestions(status="rejected")
+            suggestions = [
+                suggestion
+                for suggestion in suggestions
+                if not selected_set
+                or suggestion.source_id is None
+                or suggestion.source_id in selected_set
+            ]
+        else:
+            suggestions = [
+                suggestion
+                for suggestion in store.list_tag_suggestions(
+                    selected_sources[0] if len(selected_sources) == 1 else None,
+                    status="pending",
+                )
+            ]
+            if len(selected_sources) > 1:
+                suggestions = [
+                    suggestion
+                    for suggestion in suggestions
+                    if suggestion.source_id in selected_set
+                ]
         stale_suggestions = False
         if view == "suggestions":
             pending = store.list_tag_suggestions(
-                selected_sources[0] if len(selected_sources) == 1 else None,
                 status="pending",
                 engine_version=None,
             )
-            if len(selected_sources) > 1:
-                pending = [
-                    suggestion
-                    for suggestion in pending
-                    if suggestion.source_id in selected_set
-                ]
+            pending = [
+                suggestion
+                for suggestion in pending
+                if suggestion.origin == "local"
+                and (not selected_set or suggestion.source_id in selected_set)
+            ]
             visible_ids = {suggestion.id for suggestion in suggestions}
             stale_suggestions = any(
                 suggestion.id not in visible_ids for suggestion in pending
@@ -394,6 +439,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         minimum_suggestion_coverage = (
             suggestion_runs[0].minimum_suggestion_coverage if suggestion_runs else 0.05
         )
+        assignment_scope = request.query_params.get(
+            "assignment_scope",
+            assignment_runs[0].assignment_scope if assignment_runs else "untagged",
+        )
+        if assignment_scope not in {"untagged", "lt2", "lt3", "all"}:
+            assignment_scope = "untagged"
+        raw_merge_id = request.query_params.get("merge_suggestion")
+        try:
+            merge_suggestion_id = int(raw_merge_id) if raw_merge_id else None
+        except ValueError:
+            merge_suggestion_id = None
+        if merge_suggestion_id is not None and not any(
+            item.id == merge_suggestion_id for item in suggestions
+        ):
+            merge_suggestion_id = None
         needs_reanalysis = view == "suggestions" and (
             not runs
             or stale_suggestions
@@ -408,6 +468,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {
                 "tags": tags,
                 "all_tags": all_tags,
+                "catalog_entries": catalog_entries,
+                "catalog_groups": store.list_tag_groups(),
+                "catalog_query": catalog_query,
+                "catalog_group": catalog_group,
+                "review_state": review_state,
                 "rules": rules,
                 "sources": sources,
                 "suggestions": suggestions,
@@ -418,12 +483,236 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "selected_sources": selected_sources,
                 "minimum_confidence": minimum_confidence,
                 "minimum_suggestion_coverage": minimum_suggestion_coverage,
+                "assignment_scope": assignment_scope,
                 "needs_reanalysis": needs_reanalysis,
                 "hashtag_report": hashtag_report,
                 "rules_open": view == "assignments"
                 and request.query_params.get("rules") == "open",
+                "import_preview": getattr(request.state, "import_preview", ()),
+                "import_payload": getattr(request.state, "import_payload", ""),
+                "imported": request.query_params.get("imported") == "1"
+                or getattr(request.state, "imported", False),
+                "merge_suggestion_id": merge_suggestion_id,
             },
         )
+
+    @app.post("/tag-catalog/search", response_class=HTMLResponse)
+    def tag_catalog_search(
+        request: Request,
+        catalog_query: str = Form(""),
+        catalog_group: str = Form(""),
+        review_state: str = Form("all"),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        request.state.catalog_filters = {
+            "catalog_query": catalog_query,
+            "catalog_group": catalog_group,
+            "review_state": review_state,
+        }
+        return tags_get(request, store)
+
+    @app.post("/tag-catalog/import/preview", response_class=HTMLResponse)
+    def tag_catalog_import_preview(
+        request: Request,
+        catalog_json: str = Form(),
+        catalog_query: str = Form(""),
+        catalog_group: str = Form(""),
+        review_state: str = Form("all"),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            request.state.import_preview = preview_tag_catalog_import(
+                store, catalog_json
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="The catalog import is invalid."
+            ) from None
+        request.state.import_payload = catalog_json
+        request.state.catalog_filters = {
+            "catalog_query": catalog_query,
+            "catalog_group": catalog_group,
+            "review_state": review_state,
+        }
+        return tags_get(request, store)
+
+    @app.post("/tag-catalog/import/confirm")
+    def tag_catalog_import_confirm(
+        request: Request,
+        catalog_json: str = Form(),
+        catalog_query: str = Form(""),
+        catalog_group: str = Form(""),
+        review_state: str = Form("all"),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            confirm_tag_catalog_import(store, catalog_json)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="The catalog import is invalid."
+            ) from None
+        request.state.imported = True
+        request.state.catalog_filters = {
+            "catalog_query": catalog_query,
+            "catalog_group": catalog_group,
+            "review_state": review_state,
+        }
+        return tags_get(request, store)
+
+    @app.get(
+        "/tag-suggestions/{suggestion_id}/evidence",
+        response_class=HTMLResponse,
+    )
+    def tag_suggestion_evidence(
+        suggestion_id: int,
+        request: Request,
+        page: int = 1,
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        suggestion = next(
+            (
+                item
+                for item in store.list_tag_suggestions(status=None)
+                if item.id == suggestion_id
+            ),
+            None,
+        )
+        if suggestion is None:
+            raise HTTPException(status_code=404, detail="Evidence not found.")
+        try:
+            evidence_page = get_tag_evidence(store, suggestion_id, page)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Evidence not found.") from None
+        return content_response(
+            request,
+            templates,
+            "tag_evidence.html",
+            {
+                "suggestion": suggestion,
+                "evidence_page": evidence_page,
+            },
+        )
+
+    @app.post("/tag-suggestions/{suggestion_id}/evidence/review")
+    def tag_suggestion_evidence_review(
+        suggestion_id: int,
+        request: Request,
+        page: int = Form(1),
+        evidence_ids: list[str] | None = Form(None),
+        decision: str = Form(),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            review_tag_evidence(
+                store,
+                suggestion_id,
+                page,
+                evidence_ids or [],
+                decision,
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="The evidence review is invalid."
+            ) from None
+        return RedirectResponse(
+            f"/tag-suggestions/{suggestion_id}/evidence?page={page}",
+            status_code=303,
+        )
+
+    @app.post("/tags/{tag_id}/catalog")
+    def tag_catalog_update(
+        tag_id: int,
+        request: Request,
+        definition: str = Form(""),
+        aliases: str = Form(""),
+        groups: str = Form(""),
+        verified: str | None = Form(None),
+        catalog_query: str = Form(""),
+        catalog_group: str = Form(""),
+        review_state: str = Form("all"),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            update_tag_catalog(
+                store,
+                tag_id,
+                definition,
+                aliases,
+                groups,
+                verified == "on",
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="The catalog entry is invalid."
+            ) from None
+        request.state.catalog_filters = {
+            "catalog_query": catalog_query,
+            "catalog_group": catalog_group,
+            "review_state": review_state,
+        }
+        return tags_get(request, store)
+
+    @app.post("/tags/{tag_id}/examples")
+    def tag_example_add(
+        tag_id: int,
+        request: Request,
+        source_id: str = Form(),
+        message_id: int = Form(),
+        fragment: str = Form(),
+        catalog_query: str = Form(""),
+        catalog_group: str = Form(""),
+        review_state: str = Form("all"),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            add_tag_example(store, tag_id, source_id, message_id, fragment)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="The tag example is invalid."
+            ) from None
+        request.state.catalog_filters = {
+            "catalog_query": catalog_query,
+            "catalog_group": catalog_group,
+            "review_state": review_state,
+        }
+        return tags_get(request, store)
+
+    @app.post("/tag-examples/{example_id}/delete")
+    def tag_example_delete(
+        example_id: int,
+        request: Request,
+        tag_id: int = Form(),
+        catalog_query: str = Form(""),
+        catalog_group: str = Form(""),
+        review_state: str = Form("all"),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            delete_tag_example(store, example_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="The tag example is unavailable."
+            ) from None
+        request.state.catalog_filters = {
+            "catalog_query": catalog_query,
+            "catalog_group": catalog_group,
+            "review_state": review_state,
+        }
+        return tags_get(request, store)
 
     @app.post("/tagging/hashtags")
     def tagging_hashtags(
@@ -469,12 +758,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         minimum_confidence: float = Form(0.65),
         minimum_suggestion_coverage: float = Form(0.05),
         analysis_target: str = Form("suggestions"),
+        assignment_scope: str = Form("untagged"),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
         if analysis_target not in {"suggestions", "assignments"}:
             raise HTTPException(status_code=400, detail="Invalid analysis target.")
+        if assignment_scope not in {"untagged", "lt2", "lt3", "all"}:
+            raise HTTPException(status_code=400, detail="Invalid assignment scope.")
         selected_sources = list(dict.fromkeys(source_ids or []))
         if source_id and source_id not in selected_sources:
             selected_sources.append(source_id)
@@ -489,9 +781,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 minimum_suggestion_coverage,
                 include_suggestions=analysis_target == "suggestions",
                 include_assignments=analysis_target == "assignments",
+                assignment_scope=cast(
+                    Literal["untagged", "lt2", "lt3", "all"], assignment_scope
+                ),
             )
         return RedirectResponse(
-            _tag_catalog_url(analysis_target, selected_sources, analysis_target),
+            _tag_catalog_url(
+                analysis_target,
+                selected_sources,
+                analysis_target,
+                assignment_scope=assignment_scope
+                if analysis_target == "assignments"
+                else None,
+            ),
             status_code=303,
         )
 
@@ -500,14 +802,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         suggestion_id: int,
         request: Request,
         name: str = Form(),
+        decision: str = Form("create"),
         merge_tag_id: str | None = Form(None),
         return_source_ids: list[str] | None = Form(None),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
-        merge_id = int(merge_tag_id) if merge_tag_id else None
-        approve_tag_suggestion(store, suggestion_id, name, merge_id)
+        try:
+            merge_id = int(merge_tag_id) if merge_tag_id else None
+            approve_tag_suggestion(store, suggestion_id, name, decision, merge_id)
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=400, detail="The tag decision is invalid."
+            ) from None
         return RedirectResponse(
             _tag_catalog_url("suggestions", return_source_ids, "suggestions"),
             status_code=303,
@@ -547,7 +855,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=400,
                 detail="A tag suggestion cannot have two decisions.",
             )
-        approve_tag_suggestions(store, list(selected), color)
+        try:
+            approve_tag_suggestions(store, list(selected), color)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="One or more selected suggestions cannot be added.",
+            ) from None
         return RedirectResponse(
             _tag_catalog_url("suggestions", return_source_ids, "suggestions"),
             status_code=303,
@@ -588,13 +902,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         secure_form(request, csrf_token)
         try:
+            run = next(
+                (run for run in store.list_tagging_runs() if run.id == run_id),
+                None,
+            )
+            if run is None:
+                raise ValueError("The selected tagging run does not exist.")
+            run_scope = run.assignment_scope
             apply_tagging_run(store, run_id)
         except ValueError:
             raise HTTPException(
                 status_code=400, detail="Invalid assignment run."
             ) from None
         return RedirectResponse(
-            _tag_catalog_url("assignments", return_source_ids, "assignments"),
+            _tag_catalog_url(
+                "assignments",
+                return_source_ids,
+                "assignments",
+                assignment_scope=run_scope,
+            ),
             status_code=303,
         )
 
@@ -801,9 +1127,12 @@ def _tag_catalog_url(
     anchor: str | None = None,
     *,
     rules_open: bool = False,
+    assignment_scope: str | None = None,
 ) -> str:
     parameters: list[tuple[str, str]] = [("view", view)]
     parameters.extend(("source", source_id) for source_id in source_ids or [])
+    if assignment_scope is not None:
+        parameters.append(("assignment_scope", assignment_scope))
     if rules_open:
         parameters.append(("rules", "open"))
     target = f"/tags?{urlencode(parameters)}"

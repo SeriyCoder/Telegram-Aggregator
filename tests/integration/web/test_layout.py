@@ -57,6 +57,196 @@ def test_core_pages_exist_after_login(client: TestClient) -> None:
         assert "<main" in response.text
 
 
+def test_feed_exposes_coverage_buckets_and_textual_sparse_coverage(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/")
+
+    selector = re.search(
+        r'<select name="tag_count">(.*?)</select>', page.text, re.DOTALL
+    )
+    assert selector is not None
+    for bucket in ("0", "1", "2", "3+"):
+        assert f'<option value="{bucket}"' in selector.group(1)
+    assert page.text.count('class="coverage-badge"') == 6
+    assert "Тегов: 0" in page.text
+
+
+def test_catalogue_exposes_search_facets_metadata_and_import_preview(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.tagging.local import LocalTaggingEngine
+    from telegram_knowledge_base.domain.tagging import TagSuggestionCandidate
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    repository.create_tag("Synthetic catalogue tag", "synthetic catalogue tag", None)
+    repository.save_tagging_analysis(
+        "1001",
+        LocalTaggingEngine.version,
+        0.65,
+        [TagSuggestionCandidate("Incoming topic", "incoming topic", 0.5, 2, ())],
+        [],
+    )
+
+    page = client.get("/tags?view=all")
+
+    assert 'name="catalog_query"' in page.text
+    assert 'name="catalog_group"' in page.text
+    assert 'name="review_state"' in page.text
+    assert 'name="definition"' in page.text
+    assert 'name="aliases"' in page.text
+    assert 'action="/tag-catalog/import/preview"' in page.text
+    assert 'name="catalog_json"' in page.text
+    suggestions = client.get("/tags?view=suggestions&source=1001")
+    assert 'name="decision" value="create"' in suggestions.text
+    assert "Объединить с существующим" in suggestions.text
+
+
+def test_assignment_scope_defaults_to_untagged_with_collapsed_help(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/tags?view=assignments")
+    selector = re.search(
+        r'<select name="assignment_scope">(.*?)</select>', page.text, re.DOTALL
+    )
+
+    assert selector is not None
+    assert re.search(r'<option value="untagged"\s+selected', selector.group(1))
+    for scope in ("lt2", "lt3", "all"):
+        assert f'<option value="{scope}"' in selector.group(1)
+    help_panel = re.search(
+        r"<details\b[^>]*\bassignment-scope-help\b[^>]*>.*?</details>",
+        page.text,
+        re.DOTALL,
+    )
+    assert help_panel is not None
+    assert not re.search(r"\sopen(?:\s|=|>)", help_panel.group().split(">")[0] + ">")
+    assert "Перепроверить все" in help_panel.group()
+
+
+def test_tag_evidence_page_shows_exact_posts_and_paginates(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, Source
+    from telegram_knowledge_base.domain.tagging import TagSuggestionCandidate
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    source_a = "9001"
+    source_b = "9002"
+    repository.save_import(
+        Source(source_a, None, "Synthetic evidence A", True, True),
+        [
+            Post(
+                index,
+                f"python storage evidence first-{index}",
+                f"2026-01-{index:02d}T00:00:00Z",
+            )
+            for index in range(1, 51)
+        ],
+    )
+    repository.save_import(
+        Source(source_b, None, "Synthetic evidence B", True, True),
+        [Post(1, "python storage evidence other-source", "2026-01-01T00:00:00Z")],
+    )
+    run = repository.save_tagging_analysis(
+        source_a,
+        "test-engine",
+        0.65,
+        [
+            TagSuggestionCandidate(
+                "Python storage",
+                "python storage",
+                0.5,
+                51,
+                tuple((source_a, index) for index in range(1, 51)) + ((source_b, 1),),
+            )
+        ],
+        [],
+    )
+    suggestion = repository.list_tag_suggestions(source_a, engine_version=None)[0]
+
+    first_page = client.get(f"/tag-suggestions/{suggestion.id}/evidence")
+
+    assert first_page.status_code == 200
+    assert first_page.text.count('name="evidence_ids"') == 50
+    assert "evidence first-1" in first_page.text
+    assert "evidence first-50" in first_page.text
+    assert "evidence other-source" not in first_page.text
+    assert "<mark>python storage</mark>" in first_page.text
+    assert f"/tag-suggestions/{suggestion.id}/evidence?page=2" in first_page.text
+    assert (
+        f'action="/tag-suggestions/{suggestion.id}/evidence/review"' in first_page.text
+    )
+
+    second_page = client.get(f"/tag-suggestions/{suggestion.id}/evidence?page=2")
+
+    assert second_page.status_code == 200
+    assert second_page.text.count('name="evidence_ids"') == 1
+    assert "evidence other-source" in second_page.text
+    assert "evidence first-1" not in second_page.text
+    review = client.post(
+        f"/tag-suggestions/{suggestion.id}/evidence/review",
+        data={
+            "page": "2",
+            "evidence_ids": ["9002:1"],
+            "decision": "incorrect",
+            "csrf_token": csrf_token(second_page.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=False,
+    )
+
+    assert review.status_code == 303
+    reviewed_page = client.get(f"/tag-suggestions/{suggestion.id}/evidence?page=2")
+    assert "Неверно" in reviewed_page.text
+    assert "evidence other-source" in reviewed_page.text
+    assert run.source_id == source_a
+
+
 def test_css_has_mobile_layout_and_launcher_targets_loopback() -> None:
     root = Path(__file__).resolve().parents[3]
     css = (
@@ -124,7 +314,7 @@ def test_catalog_and_assignment_tabs_have_separate_controls_and_closed_help(
     assert "Что такое ключ?" in catalog.text
     assert "Формат тега" in catalog.text
     assert "Как устроена база и что делает удаление?" in catalog.text
-    assert "Ссылка пока открывает ленту источника" in suggestions.text
+    assert "Открыть посты-основания" in suggestions.text
     for page in (catalog, suggestions, assignments):
         help_panels = re.findall(r"<details\b[^>]*\bhelp-panel\b[^>]*>", page.text)
         assert help_panels

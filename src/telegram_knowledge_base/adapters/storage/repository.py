@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -25,7 +26,12 @@ from telegram_knowledge_base.domain.models import (
     Progress,
     Source,
     Tag,
+    TagCatalogEntry,
+    TagEvidenceItem,
+    TagEvidencePage,
+    TagExample,
     TaggingRun,
+    TagImportItem,
     TagPreview,
     TagRule,
     TagSuggestion,
@@ -36,6 +42,7 @@ from telegram_knowledge_base.domain.tagging import (
     TagOrigin,
     TagProfile,
     TagSuggestionCandidate,
+    assignment_scope_matches,
     extract_hashtags,
     merge_effective_tags,
     normalize_hashtag_key,
@@ -358,32 +365,305 @@ class Repository:
     def list_tags(self) -> list[Tag]:
         with self._connection() as connection:
             rows = connection.execute(
-                "SELECT id, name, key, color FROM tags ORDER BY key, id"
+                "SELECT id, name, key, color, definition, verified "
+                "FROM tags ORDER BY key, id"
             ).fetchall()
-        return [Tag(row[0], row[1], row[2], row[3]) for row in rows]
+        return [
+            Tag(row[0], row[1], row[2], row[3], str(row[4]), bool(row[5]))
+            for row in rows
+        ]
+
+    def list_tag_catalog(
+        self,
+        *,
+        query: str = "",
+        group: str = "",
+        review_state: str = "all",
+    ) -> list[TagCatalogEntry]:
+        if review_state not in {"all", "verified", "unverified"}:
+            raise ValueError("The tag review filter is invalid.")
+        query_key = normalize_tag_key(query) if query.strip() else ""
+        group_key = normalize_tag_key(group) if group.strip() else ""
+        with self._connection() as connection:
+            tags = connection.execute(
+                "SELECT id, name, key, color, definition, verified "
+                "FROM tags WHERE hidden = 0 ORDER BY key, id"
+            ).fetchall()
+            aliases = connection.execute(
+                "SELECT tag_id, name, key FROM tag_aliases ORDER BY tag_id, id"
+            ).fetchall()
+            groups = connection.execute(
+                "SELECT tag_group_members.tag_id, tag_groups.name, tag_groups.key "
+                "FROM tag_group_members JOIN tag_groups "
+                "ON tag_groups.id = tag_group_members.group_id "
+                "ORDER BY tag_group_members.tag_id, tag_groups.key"
+            ).fetchall()
+            examples = connection.execute(
+                "SELECT tag_examples.id, tag_examples.tag_id, "
+                "sources.telegram_id, posts.message_id, "
+                "substr(posts.text, tag_examples.fragment_start + 1, "
+                "tag_examples.fragment_end - tag_examples.fragment_start), "
+                "tag_examples.fragment_start, tag_examples.fragment_end "
+                "FROM tag_examples JOIN posts "
+                "ON posts.source_id = tag_examples.source_id "
+                "AND posts.message_id = tag_examples.message_id "
+                "JOIN sources ON sources.id = posts.source_id "
+                "ORDER BY tag_examples.tag_id, tag_examples.id"
+            ).fetchall()
+        alias_map: dict[int, list[str]] = {}
+        for tag_id, name, key in aliases:
+            if str(key) != str(next((row[2] for row in tags if row[0] == tag_id), "")):
+                alias_map.setdefault(int(tag_id), []).append(str(name))
+        group_map: dict[int, list[tuple[str, str]]] = {}
+        for tag_id, name, key in groups:
+            group_map.setdefault(int(tag_id), []).append((str(name), str(key)))
+        example_map: dict[int, list[TagExample]] = {}
+        for row in examples:
+            example_map.setdefault(int(row[1]), []).append(
+                TagExample(
+                    int(row[0]),
+                    str(row[2]),
+                    int(row[3]),
+                    str(row[4]),
+                    int(row[5]),
+                    int(row[6]),
+                )
+            )
+        entries: list[TagCatalogEntry] = []
+        for row in tags:
+            tag = Tag(
+                int(row[0]),
+                str(row[1]),
+                str(row[2]),
+                row[3],
+                str(row[4]),
+                bool(row[5]),
+            )
+            tag_aliases = tuple(alias_map.get(tag.id, ()))
+            tag_groups = tuple(name for name, _ in group_map.get(tag.id, ()))
+            if review_state == "verified" and not tag.verified:
+                continue
+            if review_state == "unverified" and tag.verified:
+                continue
+            if group_key and not any(
+                key == group_key for _, key in group_map.get(tag.id, ())
+            ):
+                continue
+            if query_key:
+                searchable = (
+                    tag.name,
+                    tag.key,
+                    tag.definition,
+                    *tag_aliases,
+                    *tag_groups,
+                )
+                if not any(
+                    query_key in normalize_tag_key(value)
+                    for value in searchable
+                    if value.strip()
+                ):
+                    continue
+            entries.append(
+                TagCatalogEntry(
+                    tag,
+                    tag_aliases,
+                    tag_groups,
+                    tuple(example_map.get(tag.id, ())),
+                )
+            )
+        return entries
+
+    def list_tag_groups(self) -> list[str]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT name FROM tag_groups ORDER BY key"
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def update_tag_catalog(
+        self,
+        tag_id: int,
+        definition: str,
+        aliases: tuple[tuple[str, str], ...],
+        groups: tuple[tuple[str, str], ...],
+        verified: bool,
+    ) -> Tag:
+        try:
+            with self._connection() as connection, connection:
+                row = connection.execute(
+                    "SELECT name, key, color FROM tags WHERE id = ? AND hidden = 0",
+                    (tag_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("The selected tag does not exist.")
+                connection.execute(
+                    "DELETE FROM tag_aliases WHERE tag_id = ?", (tag_id,)
+                )
+                self._insert_tag_alias(connection, tag_id, str(row[0]), str(row[1]))
+                for name, key in aliases:
+                    if key != str(row[1]):
+                        self._insert_tag_alias(connection, tag_id, name, key)
+                connection.execute(
+                    "UPDATE tags SET definition = ?, verified = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (
+                        definition,
+                        int(verified),
+                        datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        tag_id,
+                    ),
+                )
+                connection.execute(
+                    "DELETE FROM tag_group_members WHERE tag_id = ?", (tag_id,)
+                )
+                connection.execute(
+                    "DELETE FROM tag_groups "
+                    "WHERE NOT EXISTS (SELECT 1 FROM tag_group_members "
+                    "WHERE tag_group_members.group_id = tag_groups.id)"
+                )
+                for name, key in groups:
+                    connection.execute(
+                        "INSERT INTO tag_groups (name, key) VALUES (?, ?) "
+                        "ON CONFLICT (key) DO NOTHING",
+                        (name, key),
+                    )
+                    group_row = connection.execute(
+                        "SELECT id FROM tag_groups WHERE key = ?", (key,)
+                    ).fetchone()
+                    if group_row is None:
+                        raise sqlite3.DatabaseError("Could not read the tag group.")
+                    connection.execute(
+                        "INSERT INTO tag_group_members (tag_id, group_id) "
+                        "VALUES (?, ?)",
+                        (tag_id, int(group_row[0])),
+                    )
+                return Tag(
+                    tag_id,
+                    str(row[0]),
+                    str(row[1]),
+                    row[2],
+                    definition,
+                    verified,
+                )
+        except sqlite3.IntegrityError:
+            raise ValueError(
+                "A tag alias or group conflicts with an existing entry."
+            ) from None
+
+    def add_tag_example(
+        self,
+        tag_id: int,
+        source_id: str,
+        message_id: int,
+        fragment_start: int,
+        fragment_end: int,
+    ) -> TagExample:
+        if fragment_start < 0 or fragment_end <= fragment_start:
+            raise ValueError("The example fragment is invalid.")
+        with self._connection() as connection, connection:
+            post = connection.execute(
+                "SELECT posts.source_id, sources.telegram_id, posts.message_id, "
+                "posts.text "
+                "FROM posts JOIN sources ON sources.id = posts.source_id "
+                "WHERE sources.telegram_id = ? AND posts.message_id = ?",
+                (source_id, message_id),
+            ).fetchone()
+            if (
+                post is None
+                or fragment_end > len(str(post[3]))
+                or not self._tag_exists(connection, tag_id)
+            ):
+                raise ValueError("The selected example is unavailable.")
+            cursor = connection.execute(
+                "INSERT INTO tag_examples "
+                "(tag_id, source_id, message_id, fragment_start, fragment_end, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    tag_id,
+                    int(post[0]),
+                    message_id,
+                    fragment_start,
+                    fragment_end,
+                    datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                ),
+            )
+            return TagExample(
+                self._insert_id(cursor),
+                str(post[1]),
+                int(post[2]),
+                str(post[3])[fragment_start:fragment_end],
+                fragment_start,
+                fragment_end,
+            )
+
+    def add_tag_example_fragment(
+        self, tag_id: int, source_id: str, message_id: int, fragment: str
+    ) -> int:
+        if not fragment.strip():
+            raise ValueError("The example fragment is invalid.")
+        with self._connection() as connection, connection:
+            post = connection.execute(
+                "SELECT posts.source_id, posts.text FROM posts "
+                "JOIN sources ON sources.id = posts.source_id "
+                "WHERE sources.telegram_id = ? AND posts.message_id = ?",
+                (source_id, message_id),
+            ).fetchone()
+            if post is None or not self._tag_exists(connection, tag_id):
+                raise ValueError("The selected example is unavailable.")
+            spans = _literal_spans(str(post[1]), fragment)
+            if not spans:
+                raise ValueError("The example fragment is not exact.")
+            now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            cursor = connection.executemany(
+                "INSERT OR IGNORE INTO tag_examples "
+                "(tag_id, source_id, message_id, fragment_start, fragment_end, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (tag_id, int(post[0]), message_id, start, end, now)
+                    for start, end in spans
+                ],
+            )
+            return cursor.rowcount
+
+    def delete_tag_example(self, example_id: int) -> None:
+        with self._connection() as connection, connection:
+            cursor = connection.execute(
+                "DELETE FROM tag_examples WHERE id = ?", (example_id,)
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("The selected tag example does not exist.")
 
     def find_tag_by_key(self, key: str) -> Tag | None:
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT tags.id, tags.name, tags.key, tags.color "
+                "SELECT tags.id, tags.name, tags.key, tags.color, "
+                "tags.definition, tags.verified "
                 "FROM tags LEFT JOIN tag_aliases ON tag_aliases.tag_id = tags.id "
                 "WHERE tags.key = ? OR tag_aliases.key = ? "
                 "ORDER BY CASE WHEN tags.key = ? THEN 0 ELSE 1 END, tags.id "
                 "LIMIT 1",
                 (key, key, key),
             ).fetchone()
-        return None if row is None else Tag(row[0], row[1], row[2], row[3])
+        return (
+            None
+            if row is None
+            else Tag(row[0], row[1], row[2], row[3], str(row[4]), bool(row[5]))
+        )
 
     def list_manual_tags(self) -> list[Tag]:
         with self._connection() as connection:
             rows = connection.execute(
-                "SELECT DISTINCT tags.id, tags.name, tags.key, tags.color "
+                "SELECT DISTINCT tags.id, tags.name, tags.key, tags.color, "
+                "tags.definition, tags.verified "
                 "FROM tags JOIN tag_assignments "
                 "ON tag_assignments.tag_id = tags.id "
                 "WHERE tag_assignments.origin = 'manual' "
                 "ORDER BY tags.key, tags.id"
             ).fetchall()
-        return [Tag(row[0], row[1], row[2], row[3]) for row in rows]
+        return [
+            Tag(row[0], row[1], row[2], row[3], str(row[4]), bool(row[5]))
+            for row in rows
+        ]
 
     def create_tag_rule(self, tag_id: int, phrase: str) -> TagRule:
         with self._connection() as connection, connection:
@@ -659,6 +939,10 @@ class Repository:
                 tag.key in query.tag_keys for tag in record_tags
             ):
                 continue
+            if query.tag_count is not None and not _matches_tag_count(
+                len(record_tags), query.tag_count
+            ):
+                continue
             if query.bookmarked_only and not marked:
                 continue
             records.append(
@@ -685,15 +969,27 @@ class Repository:
     def list_tagging_posts(self, source_id: str) -> list[TaggingPost]:
         with self._connection() as connection:
             rows = connection.execute(
-                "SELECT sources.telegram_id, posts.message_id, posts.text "
+                "SELECT sources.id, sources.telegram_id, posts.message_id, posts.text "
                 "FROM posts JOIN sources ON sources.id = posts.source_id "
                 "WHERE sources.telegram_id = ? "
                 "ORDER BY posts.published_at, posts.message_id",
                 (source_id,),
             ).fetchall()
+            counts = self._effective_tag_counts(
+                connection,
+                [(int(row[0]), int(row[2]), str(row[3])) for row in rows],
+            )
         if not rows:
             raise ValueError("The selected source has no stored posts.")
-        return [TaggingPost(str(row[0]), int(row[1]), row[2]) for row in rows]
+        return [
+            TaggingPost(
+                str(row[1]),
+                int(row[2]),
+                str(row[3]),
+                counts.get((int(row[0]), int(row[2])), 0),
+            )
+            for row in rows
+        ]
 
     def process_saved_hashtags_for_source(self, source_id: str) -> tuple[int, int]:
         try:
@@ -790,9 +1086,12 @@ class Repository:
         suggestions: list[TagSuggestionCandidate] | None,
         assignments: list[TagAssignment] | None,
         minimum_suggestion_coverage: float = 0.05,
+        assignment_scope: Literal["untagged", "lt2", "lt3", "all"] = "all",
     ) -> TaggingRun:
         if suggestions is None and assignments is None:
             raise ValueError("Select at least one tagging analysis.")
+        if assignment_scope not in {"untagged", "lt2", "lt3", "all"}:
+            raise ValueError("The assignment scope is invalid.")
         if suggestions is None:
             analysis_target: Literal["combined", "suggestions", "assignments"] = (
                 "assignments"
@@ -814,14 +1113,15 @@ class Repository:
             cursor = connection.execute(
                 "INSERT INTO tagging_runs "
                 "(source_id, engine_version, minimum_confidence, "
-                "minimum_suggestion_coverage, "
+                "minimum_suggestion_coverage, assignment_scope, "
                 "suggestions_count, assignments_count, analysis_target, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     source_db_id,
                     engine_version,
                     minimum_confidence,
                     minimum_suggestion_coverage,
+                    assignment_scope,
                     suggestion_count,
                     assignment_count,
                     analysis_target,
@@ -833,28 +1133,115 @@ class Repository:
                 candidate_keys = {suggestion.key for suggestion in suggestions}
                 if candidate_keys:
                     placeholders = ", ".join("?" for _ in candidate_keys)
+                    parameters: tuple[object, ...] = (
+                        source_db_id,
+                        *sorted(candidate_keys),
+                    )
                     connection.execute(
                         "DELETE FROM tag_suggestions "
                         "WHERE source_id = ? AND status = 'pending' "
-                        f"AND key NOT IN ({placeholders})",
-                        (source_db_id, *sorted(candidate_keys)),
+                        "AND origin = 'local' AND stale = 0 "
+                        f"AND key NOT IN ({placeholders}) "
+                        "AND NOT EXISTS (SELECT 1 FROM tag_evidence_reviews "
+                        "WHERE tag_evidence_reviews.suggestion_id = "
+                        "tag_suggestions.id)",
+                        parameters,
+                    )
+                    connection.execute(
+                        "UPDATE tag_suggestions SET stale = 1 "
+                        "WHERE source_id = ? AND status = 'pending' "
+                        "AND origin = 'local' AND stale = 0 "
+                        f"AND key NOT IN ({placeholders}) "
+                        "AND EXISTS (SELECT 1 FROM tag_evidence_reviews "
+                        "WHERE tag_evidence_reviews.suggestion_id = "
+                        "tag_suggestions.id)",
+                        parameters,
                     )
                 else:
                     connection.execute(
                         "DELETE FROM tag_suggestions "
-                        "WHERE source_id = ? AND status = 'pending'",
+                        "WHERE source_id = ? AND status = 'pending' "
+                        "AND origin = 'local' "
+                        "AND NOT EXISTS (SELECT 1 FROM tag_evidence_reviews "
+                        "WHERE tag_evidence_reviews.suggestion_id = "
+                        "tag_suggestions.id)",
+                        (source_db_id,),
+                    )
+                    connection.execute(
+                        "UPDATE tag_suggestions SET stale = 1 "
+                        "WHERE source_id = ? AND status = 'pending' "
+                        "AND origin = 'local' "
+                        "AND EXISTS (SELECT 1 FROM tag_evidence_reviews "
+                        "WHERE tag_evidence_reviews.suggestion_id = "
+                        "tag_suggestions.id)",
                         (source_db_id,),
                     )
                 for suggestion in suggestions:
+                    evidence: list[tuple[str, int]] = []
+                    evidence_spans: list[tuple[int, int, int, int]] = []
+                    evidence_complete = bool(suggestion.evidence)
+                    candidate_spans: dict[tuple[str, int], list[tuple[int, int]]] = {}
+                    for (
+                        evidence_source_id,
+                        message_id,
+                        fragment_start,
+                        fragment_end,
+                    ) in suggestion.evidence_spans:
+                        candidate_spans.setdefault(
+                            (evidence_source_id, message_id), []
+                        ).append((fragment_start, fragment_end))
+                    for evidence_source_id, message_id in suggestion.evidence:
+                        evidence_source_key = self._post_source_key(
+                            connection, evidence_source_id, message_id
+                        )
+                        if evidence_source_key is None:
+                            evidence_complete = False
+                            continue
+                        post = connection.execute(
+                            "SELECT text FROM posts "
+                            "WHERE source_id = ? AND message_id = ?",
+                            (evidence_source_key, message_id),
+                        ).fetchone()
+                        if post is None:
+                            evidence_complete = False
+                            continue
+                        text = str(post[0])
+                        spans = tuple(
+                            (start, end)
+                            for start, end in candidate_spans.get(
+                                (evidence_source_id, message_id), []
+                            )
+                            if 0 <= start < end <= len(text) and text[start:end].strip()
+                        )
+                        if not spans:
+                            spans = _literal_spans(
+                                text, suggestion.key, case_sensitive=False
+                            )
+                        if not spans:
+                            evidence_complete = False
+                        evidence.append((evidence_source_id, message_id))
+                        evidence_spans.extend(
+                            (
+                                evidence_source_key,
+                                message_id,
+                                start,
+                                end,
+                            )
+                            for start, end in spans
+                        )
                     connection.execute(
                         "INSERT INTO tag_suggestions "
                         "(source_id, run_id, name, key, score, occurrences, "
-                        "evidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                        "evidence, evidence_complete, origin, stale, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'local', 0, ?) "
                         "ON CONFLICT (source_id, key) DO UPDATE SET "
                         "run_id = excluded.run_id, score = excluded.score, "
                         "occurrences = excluded.occurrences, "
-                        "evidence = excluded.evidence "
-                        "WHERE tag_suggestions.status = 'pending'",
+                        "evidence = excluded.evidence, "
+                        "evidence_complete = excluded.evidence_complete, "
+                        "stale = 0 "
+                        "WHERE tag_suggestions.status = 'pending' "
+                        "AND tag_suggestions.origin = 'local'",
                         (
                             source_db_id,
                             run_id,
@@ -862,9 +1249,34 @@ class Repository:
                             suggestion.key,
                             suggestion.score,
                             suggestion.occurrences,
-                            json.dumps(suggestion.evidence, ensure_ascii=False),
+                            json.dumps(evidence, ensure_ascii=False),
+                            int(evidence_complete),
                             now,
                         ),
+                    )
+                    suggestion_row = connection.execute(
+                        "SELECT id FROM tag_suggestions "
+                        "WHERE source_id = ? AND key = ? AND origin = 'local'",
+                        (source_db_id, suggestion.key),
+                    ).fetchone()
+                    if suggestion_row is None:
+                        raise sqlite3.DatabaseError(
+                            "Could not read the saved tag suggestion."
+                        )
+                    suggestion_id = int(suggestion_row[0])
+                    connection.execute(
+                        "DELETE FROM tag_suggestion_evidence_spans "
+                        "WHERE suggestion_id = ?",
+                        (suggestion_id,),
+                    )
+                    connection.executemany(
+                        "INSERT INTO tag_suggestion_evidence_spans "
+                        "(suggestion_id, source_id, message_id, fragment_start, "
+                        "fragment_end) VALUES (?, ?, ?, ?, ?)",
+                        [
+                            (suggestion_id, *evidence_span)
+                            for evidence_span in evidence_spans
+                        ],
                     )
             if assignments is not None:
                 for assignment in assignments:
@@ -891,6 +1303,7 @@ class Repository:
             "preview",
             now,
             analysis_target=analysis_target,
+            assignment_scope=assignment_scope,
         )
 
     def list_tag_suggestions(
@@ -923,8 +1336,11 @@ class Repository:
                 "SELECT tag_suggestions.id, sources.telegram_id, "
                 "tag_suggestions.name, tag_suggestions.key, tag_suggestions.score, "
                 "tag_suggestions.occurrences, tag_suggestions.evidence, "
-                "tag_suggestions.status, tag_suggestions.tag_id "
-                "FROM tag_suggestions JOIN sources "
+                "tag_suggestions.status, tag_suggestions.tag_id, "
+                "tag_suggestions.evidence_complete, tag_suggestions.origin, "
+                "tag_suggestions.stale, tag_suggestions.definition, "
+                "tag_suggestions.aliases_json, tag_suggestions.groups_json "
+                "FROM tag_suggestions LEFT JOIN sources "
                 "ON sources.id = tag_suggestions.source_id"
                 " LEFT JOIN tagging_runs ON tagging_runs.id = tag_suggestions.run_id"
                 f"{where} ORDER BY tag_suggestions.score DESC, tag_suggestions.id",
@@ -933,7 +1349,7 @@ class Repository:
         return [
             TagSuggestion(
                 int(row[0]),
-                str(row[1]),
+                str(row[1]) if row[1] is not None else None,
                 str(row[2]),
                 str(row[3]),
                 float(row[4]),
@@ -941,9 +1357,248 @@ class Repository:
                 self._decode_evidence(row[6]),
                 cast(Literal["pending", "approved", "merged", "rejected"], row[7]),
                 int(row[8]) if row[8] is not None else None,
+                bool(row[9]),
+                cast(Literal["local", "imported"], row[10]),
+                bool(row[11]),
+                str(row[12]),
+                tuple(str(value) for value in json.loads(str(row[13]))),
+                tuple(str(value) for value in json.loads(str(row[14]))),
             )
             for row in rows
         ]
+
+    def create_imported_tag_suggestions(self, items: tuple[TagImportItem, ...]) -> int:
+        self._validate_tag_import_items(items)
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connection() as connection, connection:
+            validated_examples = self._validated_tag_import_examples(connection, items)
+            inserted = 0
+            for item, examples in zip(items, validated_examples, strict=True):
+                key = normalize_tag_key(item.name)
+                occurrences = sum(len(spans) for _, _, spans in examples)
+                try:
+                    cursor = connection.execute(
+                        "INSERT INTO tag_suggestions "
+                        "(source_id, run_id, name, key, score, occurrences, evidence, "
+                        "evidence_complete, origin, definition, aliases_json, "
+                        "groups_json, created_at) "
+                        "VALUES (NULL, NULL, ?, ?, 0, ?, '[]', ?, 'imported', "
+                        "?, ?, ?, ?)",
+                        (
+                            item.name,
+                            key,
+                            occurrences,
+                            int(bool(examples)),
+                            item.definition,
+                            json.dumps(item.aliases, ensure_ascii=False),
+                            json.dumps(item.groups, ensure_ascii=False),
+                            now,
+                        ),
+                    )
+                except sqlite3.IntegrityError:
+                    raise ValueError(
+                        "A matching imported suggestion already exists."
+                    ) from None
+                suggestion_id = self._insert_id(cursor)
+                for source_db_id, message_id, spans in examples:
+                    connection.executemany(
+                        "INSERT INTO tag_suggestion_examples "
+                        "(suggestion_id, source_id, message_id, fragment_start, "
+                        "fragment_end) VALUES (?, ?, ?, ?, ?)",
+                        [
+                            (
+                                suggestion_id,
+                                source_db_id,
+                                message_id,
+                                start,
+                                end,
+                            )
+                            for start, end in spans
+                        ],
+                    )
+                inserted += 1
+            return inserted
+
+    def validate_tag_import(self, items: tuple[TagImportItem, ...]) -> None:
+        self._validate_tag_import_items(items)
+        with self._connection() as connection:
+            self._validated_tag_import_examples(connection, items)
+
+    def get_tag_evidence(
+        self, suggestion_id: int, page: int = 1, page_size: int = 50
+    ) -> TagEvidencePage:
+        if suggestion_id < 1 or page < 1 or page_size != 50:
+            raise ValueError("The evidence page is invalid.")
+        with self._connection() as connection:
+            suggestion = connection.execute(
+                "SELECT source_id, key, evidence, evidence_complete, origin, "
+                "occurrences FROM tag_suggestions WHERE id = ?",
+                (suggestion_id,),
+            ).fetchone()
+            if suggestion is None:
+                raise ValueError("The selected tag suggestion does not exist.")
+            if suggestion[4] == "imported":
+                pair_rows = connection.execute(
+                    "SELECT DISTINCT tag_suggestion_examples.source_id, "
+                    "sources.telegram_id, tag_suggestion_examples.message_id "
+                    "FROM tag_suggestion_examples JOIN sources "
+                    "ON sources.id = tag_suggestion_examples.source_id "
+                    "WHERE suggestion_id = ? "
+                    "ORDER BY sources.telegram_id, message_id",
+                    (suggestion_id,),
+                ).fetchall()
+            else:
+                pair_rows = []
+                for item_source, message_id in self._decode_evidence(suggestion[2]):
+                    post_source = self._post_source_key(
+                        connection, item_source, message_id
+                    )
+                    source = connection.execute(
+                        "SELECT telegram_id FROM sources WHERE id = ?",
+                        (post_source,),
+                    ).fetchone()
+                    if post_source is not None and source is not None:
+                        pair_rows.append((post_source, str(source[0]), message_id))
+            pairs = sorted(
+                {(int(row[0]), str(row[1]), int(row[2])) for row in pair_rows},
+                key=lambda item: (item[1], item[2]),
+            )
+            total_posts = len(pairs)
+            page_count = max(1, (total_posts + page_size - 1) // page_size)
+            if page > page_count:
+                raise ValueError("The evidence page is unavailable.")
+            selected = pairs[(page - 1) * page_size : page * page_size]
+            result: list[TagEvidenceItem] = []
+            for source_db_id, source_id, message_id in selected:
+                post = connection.execute(
+                    "SELECT sources.title, posts.text FROM posts "
+                    "JOIN sources ON sources.id = posts.source_id "
+                    "WHERE posts.source_id = ? AND posts.message_id = ?",
+                    (source_db_id, message_id),
+                ).fetchone()
+                if post is None:
+                    continue
+                if suggestion[4] == "imported":
+                    span_rows = connection.execute(
+                        "SELECT fragment_start, fragment_end "
+                        "FROM tag_suggestion_examples "
+                        "WHERE suggestion_id = ? AND source_id = ? "
+                        "AND message_id = ? ORDER BY fragment_start",
+                        (suggestion_id, source_db_id, message_id),
+                    ).fetchall()
+                else:
+                    span_rows = connection.execute(
+                        "SELECT fragment_start, fragment_end "
+                        "FROM tag_suggestion_evidence_spans "
+                        "WHERE suggestion_id = ? AND source_id = ? "
+                        "AND message_id = ? ORDER BY fragment_start",
+                        (suggestion_id, source_db_id, message_id),
+                    ).fetchall()
+                spans = tuple((int(row[0]), int(row[1])) for row in span_rows)
+                if not spans and suggestion[3] and suggestion[4] != "imported":
+                    spans = _literal_spans(
+                        str(post[1]), str(suggestion[1]), case_sensitive=False
+                    )
+                review = connection.execute(
+                    "SELECT state FROM tag_evidence_reviews "
+                    "WHERE suggestion_id = ? AND source_id = ? AND message_id = ?",
+                    (suggestion_id, source_db_id, message_id),
+                ).fetchone()
+                result.append(
+                    TagEvidenceItem(
+                        source_id,
+                        str(post[0] or ""),
+                        message_id,
+                        str(post[1]),
+                        spans,
+                        cast(
+                            Literal["correct", "incorrect"] | None,
+                            str(review[0]) if review is not None else None,
+                        ),
+                    )
+                )
+        return TagEvidencePage(
+            tuple(result),
+            page,
+            page_count,
+            total_posts,
+            int(suggestion[5]),
+            bool(suggestion[3]),
+        )
+
+    def review_tag_evidence(
+        self,
+        suggestion_id: int,
+        page: int,
+        evidence_ids: list[tuple[str, int]],
+        decision: str,
+    ) -> int:
+        if suggestion_id < 1 or page < 1:
+            raise ValueError("The evidence review request is invalid.")
+        if decision not in {"correct", "incorrect"}:
+            raise ValueError("The evidence review decision is invalid.")
+        selected_ids = list(dict.fromkeys(evidence_ids))
+        if not selected_ids or len(selected_ids) > 50:
+            raise ValueError("Select evidence from the current page.")
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connection() as connection, connection:
+            suggestion = connection.execute(
+                "SELECT source_id, evidence, origin, tag_id "
+                "FROM tag_suggestions WHERE id = ?",
+                (suggestion_id,),
+            ).fetchone()
+            if suggestion is None:
+                raise ValueError("The selected tag suggestion does not exist.")
+            evidence_page = self.get_tag_evidence(suggestion_id, page)
+            page_ids = {
+                (item.source_id, item.message_id) for item in evidence_page.items
+            }
+            if not set(selected_ids).issubset(page_ids):
+                raise ValueError("Review selection is outside the current page.")
+            for source_text, message_id in selected_ids:
+                source = connection.execute(
+                    "SELECT id FROM sources WHERE telegram_id = ?", (source_text,)
+                ).fetchone()
+                if source is None:
+                    raise ValueError("The selected evidence is unavailable.")
+                source_db_id = int(source[0])
+                connection.execute(
+                    "INSERT INTO tag_evidence_reviews "
+                    "(suggestion_id, source_id, message_id, state, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT (suggestion_id, source_id, message_id) "
+                    "DO UPDATE SET state = excluded.state, "
+                    "updated_at = excluded.updated_at",
+                    (
+                        suggestion_id,
+                        source_db_id,
+                        message_id,
+                        decision,
+                        now,
+                    ),
+                )
+                if decision == "correct" and suggestion[3] is not None:
+                    spans_table = (
+                        "tag_suggestion_examples"
+                        if suggestion[2] == "imported"
+                        else "tag_suggestion_evidence_spans"
+                    )
+                    connection.execute(
+                        "INSERT OR IGNORE INTO tag_examples "
+                        "(tag_id, source_id, message_id, fragment_start, "
+                        "fragment_end, created_at) "
+                        "SELECT ?, source_id, message_id, fragment_start, "
+                        f"fragment_end, ? FROM {spans_table} "
+                        "WHERE suggestion_id = ? AND source_id = ? AND message_id = ?",
+                        (
+                            int(suggestion[3]),
+                            now,
+                            suggestion_id,
+                            source_db_id,
+                            message_id,
+                        ),
+                    )
+            return len(selected_ids)
 
     def list_tagging_runs(self, source_id: str | None = None) -> list[TaggingRun]:
         parameters: tuple[object, ...] = ()
@@ -958,7 +1613,8 @@ class Repository:
                 "tagging_runs.minimum_suggestion_coverage, "
                 "tagging_runs.suggestions_count, tagging_runs.assignments_count, "
                 "tagging_runs.status, tagging_runs.created_at, "
-                "tagging_runs.applied_at, tagging_runs.analysis_target "
+                "tagging_runs.applied_at, tagging_runs.analysis_target, "
+                "tagging_runs.assignment_scope "
                 "FROM tagging_runs JOIN sources ON sources.id = tagging_runs.source_id"
                 f"{where} ORDER BY tagging_runs.created_at DESC, tagging_runs.id DESC",
                 parameters,
@@ -976,6 +1632,7 @@ class Repository:
                 str(row[8]),
                 str(row[9]) if row[9] is not None else None,
                 cast(Literal["combined", "suggestions", "assignments"], row[10]),
+                cast(Literal["untagged", "lt2", "lt3", "all"], row[11]),
             )
             for row in rows
         ]
@@ -1012,40 +1669,50 @@ class Repository:
         key: str,
         merge_tag_id: int | None,
     ) -> Tag:
-        with self._connection() as connection, connection:
-            return self._approve_tag_suggestion(
-                connection,
-                suggestion_id,
-                name,
-                key,
-                merge_tag_id,
-                None,
-            )
+        try:
+            with self._connection() as connection, connection:
+                return self._approve_tag_suggestion(
+                    connection,
+                    suggestion_id,
+                    name,
+                    key,
+                    merge_tag_id,
+                    None,
+                )
+        except sqlite3.IntegrityError:
+            raise ValueError(
+                "The tag or its aliases conflict with the catalog."
+            ) from None
 
     def approve_tag_suggestions(self, suggestion_ids: list[int], color: str) -> int:
         unique_ids = list(dict.fromkeys(suggestion_ids))
         if not unique_ids:
             raise ValueError("At least one tag suggestion must be selected.")
-        with self._connection() as connection, connection:
-            for suggestion_id in unique_ids:
-                row = connection.execute(
-                    "SELECT name, key FROM tag_suggestions "
-                    "WHERE id = ? AND status = 'pending'",
-                    (suggestion_id,),
-                ).fetchone()
-                if row is None:
-                    raise ValueError(
-                        "One or more selected tag suggestions are not pending."
+        try:
+            with self._connection() as connection, connection:
+                for suggestion_id in unique_ids:
+                    row = connection.execute(
+                        "SELECT name, key FROM tag_suggestions "
+                        "WHERE id = ? AND status = 'pending'",
+                        (suggestion_id,),
+                    ).fetchone()
+                    if row is None:
+                        raise ValueError(
+                            "One or more selected tag suggestions are not pending."
+                        )
+                    self._approve_tag_suggestion(
+                        connection,
+                        suggestion_id,
+                        str(row[0]),
+                        str(row[1]),
+                        None,
+                        color,
                     )
-                self._approve_tag_suggestion(
-                    connection,
-                    suggestion_id,
-                    str(row[0]),
-                    str(row[1]),
-                    None,
-                    color,
-                )
-            return len(unique_ids)
+                return len(unique_ids)
+        except sqlite3.IntegrityError:
+            raise ValueError(
+                "The selected suggestions contain a catalog conflict."
+            ) from None
 
     def _approve_tag_suggestion(
         self,
@@ -1057,7 +1724,8 @@ class Repository:
         color: str | None,
     ) -> Tag:
         suggestion = connection.execute(
-            "SELECT name, key, status FROM tag_suggestions WHERE id = ?",
+            "SELECT name, key, status, origin, definition, aliases_json, "
+            "groups_json FROM tag_suggestions WHERE id = ?",
             (suggestion_id,),
         ).fetchone()
         if suggestion is None or suggestion[2] != "pending":
@@ -1072,14 +1740,14 @@ class Repository:
                 (key, key),
             ).fetchone()
             if existing is not None:
-                target_id = int(existing[0])
-            else:
-                cursor = connection.execute(
-                    "INSERT INTO tags (name, key, color, updated_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    (name, key, color, now),
+                raise ValueError(
+                    "The selected name already exists; choose an explicit merge."
                 )
-                target_id = self._insert_id(cursor)
+            cursor = connection.execute(
+                "INSERT INTO tags (name, key, color, updated_at) VALUES (?, ?, ?, ?)",
+                (name, key, color, now),
+            )
+            target_id = self._insert_id(cursor)
         target = connection.execute(
             "SELECT name, key, color FROM tags WHERE id = ?", (target_id,)
         ).fetchone()
@@ -1089,15 +1757,63 @@ class Repository:
             connection, target_id, str(suggestion[0]), str(suggestion[1])
         )
         self._insert_tag_alias(connection, target_id, name, key)
+        if merge_tag_id is None and suggestion[3] == "imported":
+            connection.execute(
+                "UPDATE tags SET definition = ?, updated_at = ? WHERE id = ?",
+                (str(suggestion[4]), now, target_id),
+            )
+            for alias in json.loads(str(suggestion[5])):
+                alias_name = str(alias)
+                self._insert_tag_alias(
+                    connection,
+                    target_id,
+                    alias_name,
+                    normalize_tag_key(alias_name),
+                )
+            for group in json.loads(str(suggestion[6])):
+                group_name = str(group)
+                group_key = normalize_tag_key(group_name)
+                connection.execute(
+                    "INSERT INTO tag_groups (name, key) VALUES (?, ?) "
+                    "ON CONFLICT (key) DO NOTHING",
+                    (group_name, group_key),
+                )
+                group_row = connection.execute(
+                    "SELECT id FROM tag_groups WHERE key = ?", (group_key,)
+                ).fetchone()
+                if group_row is None:
+                    raise sqlite3.DatabaseError("Could not read the tag group.")
+                connection.execute(
+                    "INSERT OR IGNORE INTO tag_group_members (tag_id, group_id) "
+                    "VALUES (?, ?)",
+                    (target_id, int(group_row[0])),
+                )
         connection.execute(
             "UPDATE tag_suggestions SET status = ?, tag_id = ?, "
             "resolved_at = ? WHERE id = ?",
             (
-                "merged" if str(suggestion[1]) != str(target[1]) else "approved",
+                "merged" if merge_tag_id is not None else "approved",
                 target_id,
                 now,
                 suggestion_id,
             ),
+        )
+        example_table = (
+            "tag_suggestion_examples"
+            if suggestion[3] == "imported"
+            else "tag_suggestion_evidence_spans"
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO tag_examples "
+            "(tag_id, source_id, message_id, fragment_start, fragment_end, created_at) "
+            f"SELECT ?, spans.source_id, spans.message_id, spans.fragment_start, "
+            f"spans.fragment_end, ? FROM {example_table} AS spans "
+            "JOIN tag_evidence_reviews AS reviews "
+            "ON reviews.suggestion_id = spans.suggestion_id "
+            "AND reviews.source_id = spans.source_id "
+            "AND reviews.message_id = spans.message_id "
+            "WHERE spans.suggestion_id = ? AND reviews.state = 'correct'",
+            (target_id, now, suggestion_id),
         )
         return Tag(target_id, str(target[0]), str(target[1]), target[2])
 
@@ -1157,27 +1873,49 @@ class Repository:
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         with self._connection() as connection, connection:
             run = connection.execute(
-                "SELECT analysis_target FROM tagging_runs WHERE id = ?", (run_id,)
+                "SELECT analysis_target, assignment_scope "
+                "FROM tagging_runs WHERE id = ?",
+                (run_id,),
             ).fetchone()
             if run is None:
                 raise ValueError("The selected tagging run does not exist.")
             if run[0] == "suggestions":
                 raise ValueError("The selected run has no assignment preview.")
+            scope = str(run[1])
             rows = connection.execute(
                 "SELECT preview.source_id, preview.message_id, preview.tag_id, "
-                "preview.confidence "
+                "preview.confidence, posts.text, overrides.tag_id "
                 "FROM tag_assignment_previews AS preview "
+                "JOIN posts ON posts.source_id = preview.source_id "
+                "AND posts.message_id = preview.message_id "
                 "LEFT JOIN tag_review_overrides AS overrides "
                 "ON overrides.source_id = preview.source_id "
                 "AND overrides.message_id = preview.message_id "
                 "AND overrides.tag_id = preview.tag_id "
                 "AND overrides.blocked = 1 "
-                "WHERE preview.run_id = ? AND preview.applied_at IS NULL "
-                "AND overrides.tag_id IS NULL",
+                "WHERE preview.run_id = ? AND preview.applied_at IS NULL",
                 (run_id,),
             ).fetchall()
+            counts = self._effective_tag_counts(
+                connection,
+                [
+                    (int(source_db_id), int(message_id), str(text))
+                    for source_db_id, message_id, _, _, text, _ in rows
+                ],
+            )
+            post_scopes: dict[tuple[int, int], bool] = {}
+            for source_db_id, message_id, _, _, _, _ in rows:
+                post_key = (int(source_db_id), int(message_id))
+                if post_key not in post_scopes:
+                    post_scopes[post_key] = assignment_scope_matches(
+                        counts.get(post_key, 0), scope
+                    )
+            if not all(post_scopes.values()):
+                raise ValueError("The assignment preview no longer matches its scope.")
             applied = 0
-            for source_db_id, message_id, tag_id, confidence in rows:
+            for source_db_id, message_id, tag_id, confidence, _, blocked_tag in rows:
+                if blocked_tag is not None:
+                    continue
                 cursor = connection.execute(
                     "INSERT OR IGNORE INTO tag_assignments "
                     "(source_id, message_id, tag_id, origin, confidence, run_id, "
@@ -1298,6 +2036,46 @@ class Repository:
             raise sqlite3.DatabaseError("Stored tag suggestion evidence is invalid.")
         return tuple((str(item[0]), int(item[1])) for item in decoded)
 
+    @staticmethod
+    def _validate_tag_import_items(items: tuple[TagImportItem, ...]) -> None:
+        if not items or len(items) > 1000:
+            raise ValueError("The tag import is empty or exceeds its limit.")
+        seen_keys: set[str] = set()
+        for item in items:
+            for name in (item.name, *item.aliases):
+                key = normalize_tag_key(name)
+                if key in seen_keys:
+                    raise ValueError("The tag import contains conflicting names.")
+                seen_keys.add(key)
+
+    @staticmethod
+    def _validated_tag_import_examples(
+        connection: sqlite3.Connection, items: tuple[TagImportItem, ...]
+    ) -> list[list[tuple[int, int, tuple[tuple[int, int], ...]]]]:
+        validated: list[list[tuple[int, int, tuple[tuple[int, int], ...]]]] = []
+        for item in items:
+            examples: list[tuple[int, int, tuple[tuple[int, int], ...]]] = []
+            seen: set[tuple[str, int, str]] = set()
+            for example in item.examples:
+                marker = (example.source_id, example.message_id, example.text)
+                if marker in seen:
+                    raise ValueError("The tag import contains a duplicate example.")
+                seen.add(marker)
+                post = connection.execute(
+                    "SELECT posts.source_id, posts.text FROM posts "
+                    "JOIN sources ON sources.id = posts.source_id "
+                    "WHERE sources.telegram_id = ? AND posts.message_id = ?",
+                    (example.source_id, example.message_id),
+                ).fetchone()
+                if post is None:
+                    raise ValueError("An imported example references no saved post.")
+                spans = _literal_spans(str(post[1]), example.text)
+                if not spans:
+                    raise ValueError("An imported example fragment is not exact.")
+                examples.append((int(post[0]), example.message_id, spans))
+            validated.append(examples)
+        return validated
+
     def has_password_verifier(self) -> bool:
         return self.get_password_verifier() is not None
 
@@ -1402,6 +2180,66 @@ class Repository:
         )
 
     @staticmethod
+    def _effective_tag_counts(
+        connection: sqlite3.Connection,
+        posts: list[tuple[int, int, str]],
+    ) -> dict[tuple[int, int], int]:
+        if not posts:
+            return {}
+        source_ids = sorted({source_id for source_id, _, _ in posts})
+        placeholders = ", ".join("?" for _ in source_ids)
+        assignments: dict[tuple[int, int], list[TagAssignment]] = {}
+        for source_id, message_id, tag_id, origin, confidence in connection.execute(
+            "SELECT source_id, message_id, tag_id, origin, confidence "
+            f"FROM tag_assignments WHERE source_id IN ({placeholders})",
+            source_ids,
+        ).fetchall():
+            assignments.setdefault((int(source_id), int(message_id)), []).append(
+                TagAssignment(
+                    str(source_id),
+                    int(message_id),
+                    int(tag_id),
+                    TagOrigin(str(origin)),
+                    float(confidence) if confidence is not None else None,
+                )
+            )
+        blocked = {
+            (int(source_id), int(message_id), int(tag_id))
+            for source_id, message_id, tag_id in connection.execute(
+                "SELECT source_id, message_id, tag_id FROM tag_review_overrides "
+                f"WHERE blocked = 1 AND source_id IN ({placeholders})",
+                source_ids,
+            ).fetchall()
+        }
+        rules: dict[int, list[str]] = {}
+        for tag_id, phrase in connection.execute(
+            "SELECT tag_id, phrase FROM tag_rules WHERE enabled = 1"
+        ).fetchall():
+            rules.setdefault(int(tag_id), []).append(str(phrase).casefold())
+        counts: dict[tuple[int, int], int] = {}
+        for source_id, message_id, text in posts:
+            key = (source_id, message_id)
+            current = [
+                assignment
+                for assignment in assignments.get(key, [])
+                if assignment.origin is not TagOrigin.CONTEXT
+                or (source_id, message_id, assignment.tag_id) not in blocked
+            ]
+            folded_text = text.casefold()
+            current.extend(
+                TagAssignment(
+                    str(source_id),
+                    message_id,
+                    tag_id,
+                    TagOrigin.RULE,
+                )
+                for tag_id, phrases in rules.items()
+                if any(phrase in folded_text for phrase in phrases)
+            )
+            counts[key] = len(merge_effective_tags(current))
+        return counts
+
+    @staticmethod
     def _insert_tag_alias(
         connection: sqlite3.Connection, tag_id: int, name: str, key: str
     ) -> None:
@@ -1498,3 +2336,24 @@ class Repository:
         connection = sqlite3.connect(self.database, timeout=5)
         connection.execute("PRAGMA foreign_keys = ON")
         return closing(connection)
+
+
+def _matches_tag_count(count: int, bucket: str) -> bool:
+    if bucket == "0":
+        return count == 0
+    if bucket == "1":
+        return count == 1
+    if bucket == "2":
+        return count == 2
+    return count >= 3
+
+
+def _literal_spans(
+    text: str, fragment: str, *, case_sensitive: bool = True
+) -> tuple[tuple[int, int], ...]:
+    if not fragment:
+        return ()
+    flags = 0 if case_sensitive else re.IGNORECASE
+    return tuple(
+        match.span() for match in re.finditer(re.escape(fragment), text, flags=flags)
+    )

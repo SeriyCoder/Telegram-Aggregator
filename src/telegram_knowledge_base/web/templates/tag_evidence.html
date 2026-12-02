@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Основания — {{ suggestion.name }}{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <p class="eyebrow">Проверка локальных оснований</p>
+  <h1>{{ suggestion.name }}</h1>
+  <p class="muted">
+    Постов: {{ evidence_page.total_posts }} · вхождений: {{ evidence_page.total_occurrences }}
+  </p>
+</section>
+{% if not evidence_page.complete %}
+<p class="notice">Сохранён неполный набор прежних примеров. Точные подсветки недоступны; запустите новый локальный анализ.</p>
+{% endif %}
+<section class="panel evidence-review">
+  <details class="help-panel compact-help">
+    <summary>Как проверять основания?</summary>
+    <p>Посты открываются только из локальной базы. Подсветка использует сохранённые позиции точного основания; текст вне отметки не считается подтверждением. У старых неполных предложений подсветка не строится.</p>
+    <p>Выберите строки на этой странице и отметьте их корректными или некорректными. Оценки не меняют назначения и не обучают алгоритм. При переходе между страницами несохранённый выбор сбрасывается.</p>
+  </details>
+  <p>Страница {{ evidence_page.page }} из {{ evidence_page.page_count }} · выбрано можно не более 50 постов.</p>
+  <form method="post" action="/tag-suggestions/{{ suggestion.id }}/evidence/review">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="page" value="{{ evidence_page.page }}">
+    <div class="evidence-list">
+      {% for item in evidence_page.items %}
+      <article class="evidence-post">
+        <label class="evidence-select">
+          <input type="checkbox" name="evidence_ids" value="{{ item.source_id }}:{{ item.message_id }}">
+          <span>{{ item.source_title }} · пост {{ item.message_id }}</span>
+        </label>
+        {% if item.review == "correct" %}
+        <p class="review-state">Верно · проверено</p>
+        {% elif item.review == "incorrect" %}
+        <p class="review-state">Неверно · проверено</p>
+        {% else %}
+        <p class="review-state muted">Ещё не проверено</p>
+        {% endif %}
+        <div class="evidence-post-text">{% if item.spans and evidence_page.complete %}{% set ns = namespace(position=0) %}{% for start, end in item.spans %}{{ item.text[ns.position:start] }}<mark>{{ item.text[start:end] }}</mark>{% set ns.position = end %}{% endfor %}{{ item.text[ns.position:] }}{% else %}{{ item.text }}{% endif %}</div>
+      </article>
+      {% else %}
+      <p class="empty">Сохранённых оснований нет.</p>
+      {% endfor %}
+    </div>
+    {% if evidence_page.items %}
+    <div class="bulk-buttons">
+      <button type="submit" name="decision" value="correct">Отметить корректными</button>
+      <button type="submit" name="decision" value="incorrect" class="secondary">Отметить некорректными</button>
+    </div>
+    {% endif %}
+  </form>
+  <nav class="pagination" aria-label="Страницы оснований">
+    {% if evidence_page.page > 1 %}
+    <a class="button secondary" href="/tag-suggestions/{{ suggestion.id }}/evidence?page={{ evidence_page.page - 1 }}">Предыдущая</a>
+    {% endif %}
+    {% if evidence_page.page < evidence_page.page_count %}
+    <a class="button secondary" href="/tag-suggestions/{{ suggestion.id }}/evidence?page={{ evidence_page.page + 1 }}">Следующая</a>
+    {% endif %}
+  </nav>
+  <p><a href="/tags?view=suggestions">Вернуться к предложениям</a></p>
+</section>
+{% endblock %}

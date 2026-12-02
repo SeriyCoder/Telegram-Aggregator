@@ -16,6 +16,7 @@ CONTENT_ROUTES = [
     "/tags",
     "/tags?view=suggestions",
     "/tags?view=assignments",
+    "/tag-suggestions/1/evidence",
     "/filters",
     "/sources",
 ]
@@ -437,6 +438,153 @@ def test_tagging_analysis_accepts_multiple_sources(client: TestClient) -> None:
     assert "Источник 1002" in result.text or "1002" in result.text
 
 
+@pytest.mark.parametrize(
+    ("scope", "expected_message_ids"),
+    [
+        ("untagged", {3}),
+        ("lt2", {1, 3}),
+        ("lt3", {1, 2, 3}),
+        ("all", {1, 2, 3}),
+    ],
+)
+def test_assignment_scope_limits_preview_to_posts_below_its_threshold(
+    client: TestClient, web_database: Path, scope: str, expected_message_ids: set[int]
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    source_id = "9001"
+    repository.save_import(
+        Source(source_id, None, "Synthetic coverage", True, True),
+        [
+            Post(1, "python storage alpha beta", "2026-01-01T00:00:00Z"),
+            Post(2, "python storage alpha beta", "2026-01-02T00:00:00Z"),
+            Post(3, "python storage alpha beta", "2026-01-03T00:00:00Z"),
+        ],
+    )
+    python = repository.create_tag("Python", "python", None)
+    topic = repository.create_tag("Python topic", "python topic", None)
+    repository.set_manual_tag(source_id, 1, python.id, True)
+    repository.set_manual_tag(source_id, 2, python.id, True)
+    repository.set_manual_tag(source_id, 2, topic.id, True)
+    page = client.get("/tags?view=assignments&source=9001")
+
+    response = client.post(
+        "/tagging/analyze",
+        data={
+            "source_ids": [source_id],
+            "analysis_target": "assignments",
+            "assignment_scope": scope,
+            "csrf_token": csrf_token(page.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=False,
+    )
+    run = repository.list_tagging_runs(source_id)[0]
+    previews = repository.list_tag_previews(run.id)
+
+    assert response.status_code == 303
+    assert {(preview.message_id, preview.tag.id) for preview in previews} == {
+        (message_id, tag_id)
+        for message_id in expected_message_ids
+        for tag_id in (python.id, topic.id)
+    }
+    with sqlite3.connect(web_database) as connection:
+        assert connection.execute(
+            "SELECT assignment_scope FROM tagging_runs WHERE id = ?", (run.id,)
+        ).fetchone() == (scope,)
+    refreshed = client.get(response.headers["location"])
+    scope_select = re.search(
+        r'<select name="assignment_scope">(.*?)</select>',
+        refreshed.text,
+        re.DOTALL,
+    )
+    assert scope_select is not None
+    assert re.search(
+        rf'<option value="{scope}"\s+selected',
+        scope_select.group(1),
+    )
+
+
+def test_stale_assignment_scope_rejects_the_whole_preview_without_changes(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, PostQuery, Source
+    from telegram_knowledge_base.domain.tagging import TagOrigin
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    source_id = "9001"
+    repository.save_import(
+        Source(source_id, None, "Synthetic stale preview", True, True),
+        [
+            Post(1, "python storage alpha beta", "2026-01-01T00:00:00Z"),
+            Post(2, "python storage gamma delta", "2026-01-02T00:00:00Z"),
+        ],
+    )
+    tag = repository.create_tag("Python", "python", None)
+    page = client.get("/tags?view=assignments&source=9001")
+    token = csrf_token(page.text)
+    prepared = client.post(
+        "/tagging/analyze",
+        data={
+            "source_ids": [source_id],
+            "analysis_target": "assignments",
+            "assignment_scope": "untagged",
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    run = repository.list_tagging_runs(source_id)[0]
+    assert len(repository.list_tag_previews(run.id)) == 2
+    repository.set_manual_tag(source_id, 1, tag.id, True)
+
+    applied = client.post(
+        f"/tagging/runs/{run.id}/apply",
+        data={
+            "return_source_ids": [source_id],
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=False,
+    )
+
+    assert prepared.status_code == 303
+    assert applied.status_code == 400
+    assert repository.list_tagging_runs(source_id)[0].status == "preview"
+    records = repository.query_posts(PostQuery(source_id=source_id)).items
+    assert all(
+        TagOrigin.CONTEXT
+        not in {
+            origin for effective in record.tag_origins for origin in effective.origins
+        }
+        for record in records
+    )
+    record_by_id = {record.post.message_id: record for record in records}
+    assert record_by_id[1].tag_origins[0].origins == {TagOrigin.MANUAL}
+
+
 def test_suggesting_names_preserves_saved_assignment_previews(
     client: TestClient, web_database: Path
 ) -> None:
@@ -614,9 +762,9 @@ def test_preparing_assignments_preserves_pending_tag_suggestions(
     )
 
     assert response.status_code == 303
-    assert (
-        response.headers["location"]
-        == "/tags?view=assignments&source=1001&source=1002#assignments"
+    assert response.headers["location"] == (
+        "/tags?view=assignments&source=1001&source=1002"
+        "&assignment_scope=untagged#assignments"
     )
     for source_id, suggestions in before.items():
         assert repository.list_tag_suggestions(source_id) == suggestions
@@ -631,9 +779,9 @@ def test_preparing_assignments_preserves_pending_tag_suggestions(
         data={"csrf_token": token, "return_source_ids": ["1001", "1002"]},
         headers={"Origin": "http://127.0.0.1:8765"},
     )
-    assert (
-        apply.headers["location"]
-        == "/tags?view=assignments&source=1001&source=1002#assignments"
+    assert apply.headers["location"] == (
+        "/tags?view=assignments&source=1001&source=1002"
+        "&assignment_scope=untagged#assignments"
     )
     assert {
         item.post.message_id
@@ -789,6 +937,179 @@ def test_bulk_approve_preserves_sources_and_returns_to_selection(
     assert "source=1001" in response.headers["location"]
     assert tag is not None
     assert tag.color == "#0f766e"
+
+
+def test_explicit_create_does_not_silently_merge_catalog_tags(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.tagging import TagSuggestionCandidate
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    repository = Repository(web_database)
+    existing = repository.create_tag("Canonical", "canonical", "#3572A5")
+    repository.save_tagging_analysis(
+        "1001",
+        "test-engine",
+        0.65,
+        [
+            TagSuggestionCandidate(
+                "Incoming topic",
+                "incoming topic",
+                0.5,
+                2,
+                (("1001", 1),),
+            )
+        ],
+        [],
+    )
+    suggestion = repository.list_tag_suggestions("1001", engine_version=None)[0]
+    page = client.get("/tags?view=suggestions&source=1001")
+
+    response = client.post(
+        f"/tag-suggestions/{suggestion.id}/approve",
+        data={
+            "name": existing.name,
+            "decision": "create",
+            "return_source_ids": ["1001"],
+            "csrf_token": csrf_token(page.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 400
+    assert repository.list_tags() == [existing]
+    assert repository.list_tag_suggestions(
+        "1001", status="pending", engine_version=None
+    ) == [suggestion]
+
+
+def test_catalog_import_preview_does_not_create_tags_or_assignments(
+    client: TestClient, web_database: Path
+) -> None:
+    import json
+
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, PostQuery, Source
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    repository = Repository(web_database)
+    repository.save_import(
+        Source("77991", None, "Synthetic catalog examples", True, True),
+        [Post(1, "Python news synthetic", "2026-01-01T00:00:00Z")],
+    )
+    page = client.get("/tags?view=all")
+    valid_package = {
+        "tags": [
+            {
+                "name": "Imported topic",
+                "aliases": ["Imported alias"],
+                "definition": "A synthetic local definition.",
+                "groups": ["Synthetic group"],
+                "examples": [
+                    {
+                        "source_id": "77991",
+                        "message_id": 1,
+                        "text": "Python news",
+                    }
+                ],
+            }
+        ]
+    }
+
+    preview = client.post(
+        "/tag-catalog/import/preview",
+        data={
+            "catalog_json": json.dumps(valid_package, ensure_ascii=False),
+            "csrf_token": csrf_token(page.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert preview.status_code == 200
+    assert "Imported topic" in preview.text
+    assert "Предпросмотр" in preview.text
+    assert repository.find_tag_by_key("imported topic") is None
+    assert all(
+        not record.tags
+        for record in repository.query_posts(PostQuery(source_id="1001")).items
+    )
+
+    private_marker = "SyntheticPrivateCatalogMarker"
+    invalid_package = {
+        "tags": [
+            {"name": "Would be partial", "aliases": [], "groups": []},
+            {
+                "name": private_marker,
+                "examples": [
+                    {
+                        "source_id": "1001",
+                        "message_id": 1,
+                        "text": "not present in the stored post",
+                    }
+                ],
+            },
+        ]
+    }
+    rejected = client.post(
+        "/tag-catalog/import/preview",
+        data={
+            "catalog_json": json.dumps(invalid_package),
+            "csrf_token": csrf_token(page.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert rejected.status_code == 400
+    assert private_marker not in rejected.text
+    assert repository.find_tag_by_key("would be partial") is None
+
+    confirmed = client.post(
+        "/tag-catalog/import/confirm",
+        data={
+            "catalog_json": json.dumps(valid_package, ensure_ascii=False),
+            "csrf_token": csrf_token(preview.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert confirmed.status_code == 200
+    assert "Предложения каталога сохранены" in confirmed.text
+    assert repository.find_tag_by_key("imported topic") is None
+    imported = [
+        item
+        for item in repository.list_tag_suggestions(status=None)
+        if item.origin == "imported"
+    ]
+    assert [item.name for item in imported] == ["Imported topic"]
+    assert repository.query_posts(PostQuery(source_id="77991")).items[0].tags == ()
+    repository.save_tagging_analysis("77991", "test-engine", 0.65, [], [])
+    assert [
+        item.name
+        for item in repository.list_tag_suggestions(status=None)
+        if item.origin == "imported"
+    ] == ["Imported topic"]
 
 
 def test_logout_revokes_cookie_and_returns_to_login(client: TestClient) -> None:

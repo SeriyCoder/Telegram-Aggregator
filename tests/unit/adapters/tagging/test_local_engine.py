@@ -25,6 +25,46 @@ def test_local_engine_suggests_repeated_topic_and_assigns_approved_profile() -> 
     assert {assignment.message_id for assignment in assignments} == {1, 2}
 
 
+def test_local_engine_returns_all_posts_that_support_a_suggestion() -> None:
+    posts = [
+        TaggingPost("9001", index, "python storage alpha beta") for index in range(1, 7)
+    ] + [
+        TaggingPost("9001", index, "economics market gamma delta")
+        for index in range(7, 13)
+    ]
+
+    suggestion = next(
+        item
+        for item in LocalTaggingEngine().suggest_tags(posts, [])
+        if item.key == "python storage"
+    )
+
+    assert suggestion.evidence == tuple(("9001", index) for index in range(1, 7))
+
+
+def test_suggestion_spans_include_intervening_stopwords_without_losing_offsets() -> (
+    None
+):
+    posts = [
+        TaggingPost("9001", 1, "Python and storage alpha beta"),
+        TaggingPost("9001", 2, "Python and storage alpha beta"),
+        TaggingPost("9001", 3, "economics market gamma delta"),
+        TaggingPost("9001", 4, "economics market gamma delta"),
+    ]
+
+    suggestion = next(
+        item
+        for item in LocalTaggingEngine().suggest_tags(posts, [])
+        if item.key == "python storage"
+    )
+
+    assert tuple(
+        posts[message_id - 1].text[start:end]
+        for _, message_id, start, end in suggestion.evidence_spans
+        if message_id in {1, 2}
+    ) == ("Python and storage", "Python and storage")
+
+
 def test_ten_post_confidence_example_matches_the_explained_thresholds() -> None:
     texts = [
         "Выборы президента",
@@ -119,7 +159,17 @@ def test_prime_minister_inflections_are_one_canonical_phrase() -> None:
 
     suggestions = LocalTaggingEngine().suggest_tags(posts, [])
 
-    assert any(item.key == "премьер министр" for item in suggestions)
+    canonical = next(item for item in suggestions if item.key == "премьер министр")
+    assert canonical.evidence_spans == (
+        ("9001", 1, 0, len("Премьер-министр")),
+        (
+            "9001",
+            2,
+            0,
+            len("Премьера министра"),
+        ),
+        ("9001", 3, 0, len("Премьер министра")),
+    )
     assert all("премьера министр" != item.key for item in suggestions)
 
 
@@ -149,7 +199,15 @@ def test_ben_gvir_inflection_uses_one_canonical_phrase() -> None:
 
     suggestions = LocalTaggingEngine().suggest_tags(posts, [])
 
-    assert any(item.key == "бен гвир" for item in suggestions)
+    canonical = next(item for item in suggestions if item.key == "бен гвир")
+    assert tuple(
+        (message_id, posts[message_id - 1].text[start:end])
+        for _, message_id, start, end in canonical.evidence_spans
+    ) == (
+        (1, "Бен Гвира"),
+        (2, "Бен Гвир"),
+        (3, "Бен Гвире"),
+    )
     assert all(item.key != "бен гвира" for item in suggestions)
 
 

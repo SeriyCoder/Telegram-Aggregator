@@ -82,6 +82,7 @@ class TaggingPost:
     source_id: str
     message_id: int
     text: str
+    effective_tag_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +101,7 @@ class TagSuggestionCandidate:
     score: float
     occurrences: int
     evidence: tuple[tuple[str, int], ...]
+    evidence_spans: tuple[tuple[str, int, int, int], ...] = ()
 
 
 def merge_effective_tags(
@@ -148,3 +150,15 @@ def preview_context_assignments(
             key=lambda item: (item[0], item[1], item[2]),
         )
     )
+
+
+def assignment_scope_matches(count: int, scope: str) -> bool:
+    if scope == "untagged":
+        return count == 0
+    if scope == "lt2":
+        return count < 2
+    if scope == "lt3":
+        return count < 3
+    if scope == "all":
+        return True
+    raise ValueError("The assignment scope is invalid.")

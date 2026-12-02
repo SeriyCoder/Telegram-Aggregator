@@ -100,6 +100,46 @@ class Tag:
     name: str
     key: str
     color: str | None = None
+    definition: str = ""
+    verified: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TagExample:
+    id: int
+    source_id: str
+    message_id: int
+    text: str
+    fragment_start: int
+    fragment_end: int
+
+
+@dataclass(frozen=True, slots=True)
+class TagCatalogEntry:
+    tag: Tag
+    aliases: tuple[str, ...] = ()
+    groups: tuple[str, ...] = ()
+    examples: tuple[TagExample, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TagEvidenceItem:
+    source_id: str
+    source_title: str
+    message_id: int
+    text: str
+    spans: tuple[tuple[int, int], ...] = ()
+    review: Literal["correct", "incorrect"] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TagEvidencePage:
+    items: tuple[TagEvidenceItem, ...]
+    page: int
+    page_count: int
+    total_posts: int
+    total_occurrences: int
+    complete: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +153,7 @@ class TagRule:
 @dataclass(frozen=True, slots=True)
 class TagSuggestion:
     id: int
-    source_id: str
+    source_id: str | None
     name: str
     key: str
     score: float
@@ -121,6 +161,12 @@ class TagSuggestion:
     evidence: tuple[tuple[str, int], ...]
     status: Literal["pending", "approved", "merged", "rejected"]
     tag_id: int | None = None
+    evidence_complete: bool = False
+    origin: Literal["local", "imported"] = "local"
+    stale: bool = False
+    definition: str = ""
+    aliases: tuple[str, ...] = ()
+    groups: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +182,7 @@ class TaggingRun:
     created_at: str
     applied_at: str | None = None
     analysis_target: Literal["combined", "suggestions", "assignments"] = "combined"
+    assignment_scope: Literal["untagged", "lt2", "lt3", "all"] = "all"
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +210,7 @@ class PostQuery:
     published_from: str | None = None
     published_to: str | None = None
     tag_keys: tuple[str, ...] = ()
+    tag_count: Literal["0", "1", "2", "3+"] | None = None
     bookmarked_only: bool = False
     limit: int = 50
     cursor: str | None = None
@@ -184,3 +232,25 @@ class PostRecord:
 class PostPage:
     items: list[PostRecord]
     next_cursor: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TagImportExample:
+    source_id: str
+    message_id: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class TagImportItem:
+    name: str
+    aliases: tuple[str, ...] = ()
+    definition: str = ""
+    groups: tuple[str, ...] = ()
+    examples: tuple[TagImportExample, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TagImportPreviewItem:
+    item: TagImportItem
+    matching_tag: str | None = None

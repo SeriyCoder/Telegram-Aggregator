@@ -44,6 +44,8 @@ def validate_query(query: PostQuery) -> PostQuery:
         and query.published_from > query.published_to
     ):
         raise ValueError("The publication range is invalid.")
+    if query.tag_count not in {None, "0", "1", "2", "3+"}:
+        raise ValueError("The tag coverage filter is invalid.")
     tag_keys: list[str] = []
     for raw_key in query.tag_keys:
         key = normalize_tag_key(raw_key)
@@ -56,6 +58,7 @@ def validate_query(query: PostQuery) -> PostQuery:
         published_from=query.published_from,
         published_to=query.published_to,
         tag_keys=tuple(tag_keys),
+        tag_count=query.tag_count,
         bookmarked_only=query.bookmarked_only,
         limit=query.limit,
         cursor=query.cursor,

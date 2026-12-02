@@ -10,7 +10,11 @@ from telegram_knowledge_base.domain.models import (
     Progress,
     Source,
     Tag,
+    TagCatalogEntry,
+    TagEvidencePage,
+    TagExample,
     TaggingRun,
+    TagImportItem,
     TagPreview,
     TagRule,
     TagSuggestion,
@@ -134,6 +138,40 @@ class KnowledgeStore(Protocol):
 
     def find_tag_by_key(self, key: str) -> Tag | None: ...
 
+    def list_tag_catalog(
+        self,
+        *,
+        query: str = "",
+        group: str = "",
+        review_state: str = "all",
+    ) -> list[TagCatalogEntry]: ...
+
+    def list_tag_groups(self) -> list[str]: ...
+
+    def update_tag_catalog(
+        self,
+        tag_id: int,
+        definition: str,
+        aliases: tuple[tuple[str, str], ...],
+        groups: tuple[tuple[str, str], ...],
+        verified: bool,
+    ) -> Tag: ...
+
+    def add_tag_example(
+        self,
+        tag_id: int,
+        source_id: str,
+        message_id: int,
+        fragment_start: int,
+        fragment_end: int,
+    ) -> TagExample: ...
+
+    def add_tag_example_fragment(
+        self, tag_id: int, source_id: str, message_id: int, fragment: str
+    ) -> int: ...
+
+    def delete_tag_example(self, example_id: int) -> None: ...
+
 
 class TaggingStore(Protocol):
     def list_tagging_posts(self, source_id: str) -> list[TaggingPost]: ...
@@ -150,6 +188,7 @@ class TaggingStore(Protocol):
         suggestions: list[TagSuggestionCandidate] | None,
         assignments: list[TagAssignment] | None,
         minimum_suggestion_coverage: float = 0.05,
+        assignment_scope: Literal["untagged", "lt2", "lt3", "all"] = "all",
     ) -> TaggingRun:
         """Save a run; None skips a workflow, while an empty list records no results."""
         ...
@@ -160,6 +199,32 @@ class TaggingStore(Protocol):
         status: str | None = "pending",
         engine_version: str | None = None,
     ) -> list[TagSuggestion]: ...
+
+    def list_tag_catalog(
+        self,
+        *,
+        query: str = "",
+        group: str = "",
+        review_state: str = "all",
+    ) -> list[TagCatalogEntry]: ...
+
+    def validate_tag_import(self, items: tuple[TagImportItem, ...]) -> None: ...
+
+    def create_imported_tag_suggestions(
+        self, items: tuple[TagImportItem, ...]
+    ) -> int: ...
+
+    def get_tag_evidence(
+        self, suggestion_id: int, page: int = 1, page_size: int = 50
+    ) -> TagEvidencePage: ...
+
+    def review_tag_evidence(
+        self,
+        suggestion_id: int,
+        page: int,
+        evidence_ids: list[tuple[str, int]],
+        decision: str,
+    ) -> int: ...
 
     def list_tagging_runs(self, source_id: str | None = None) -> list[TaggingRun]: ...
 

@@ -7,7 +7,7 @@
 | stage | idle |
 | active_memo | — |
 | last_audit | 2026-11-30 |
-| updated | 2026-11-30 |
+| updated | 2026-12-02 |
 | contour_size | Full |
 
 ## Closed Items Log
@@ -23,3 +23,4 @@
 | 2026-11-29 | FUTURE-12 | Папка входящих экспортов Telegram Desktop | `doc/work/archive/phase-1/FUTURE-12-memo.md`, `FUTURE-12-test-plan.md` |
 | 2026-11-29 | FUTURE-07 | Удобный вход на доверенном компьютере | `doc/work/archive/phase-1/FUTURE-07-memo.md`, `FUTURE-07-test-plan.md` |
 | 2026-11-30 | FUTURE-11 | Хештеги как локальный источник назначений | `doc/work/archive/phase-1/FUTURE-11-memo.md`, `FUTURE-11-test-plan.md` |
+| 2026-12-02 | FUTURE-10 | Покрытие и каталогизация тегов | `doc/work/archive/phase-1/FUTURE-10-memo.md`, `FUTURE-10-test-plan.md` |

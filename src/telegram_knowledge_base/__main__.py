@@ -45,6 +45,11 @@ def _parser() -> argparse.ArgumentParser:
     analyze.add_argument("source_id")
     analyze.add_argument("--minimum-confidence", type=float, default=0.65)
     analyze.add_argument("--minimum-coverage", type=float, default=0.05)
+    analyze.add_argument(
+        "--assignment-scope",
+        choices=("untagged", "lt2", "lt3", "all"),
+        default="untagged",
+    )
     apply = tagging_commands.add_parser("apply")
     apply.add_argument("run_id", type=int)
     commands.add_parser("web")
@@ -141,6 +146,7 @@ def main() -> int:
                     arguments.source_id,
                     arguments.minimum_confidence,
                     arguments.minimum_coverage,
+                    assignment_scope=arguments.assignment_scope,
                 )
                 print(f"Run: {tagging_run.id}")
                 print(f"Suggestions: {tagging_run.suggestions_count}")

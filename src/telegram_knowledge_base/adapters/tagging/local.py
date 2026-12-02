@@ -183,7 +183,7 @@ _STOPWORDS = frozenset(
 
 
 class LocalTaggingEngine:
-    version = "local-statistical-8"
+    version = "local-statistical-9"
 
     def suggest_tags(
         self,
@@ -203,6 +203,7 @@ class LocalTaggingEngine:
         boilerplate = _repeated_boundary_terms(posts)
         counts: Counter[str] = Counter()
         documents: dict[str, set[tuple[str, int]]] = defaultdict(set)
+        posts_by_id = {(post.source_id, post.message_id): post for post in posts}
         for post in posts:
             tokens = _tokens(post.text)
             phrases = [
@@ -243,13 +244,21 @@ class LocalTaggingEngine:
             ):
                 continue
             score = len(evidence) / len(posts)
+            evidence_spans = tuple(
+                (source_id, message_id, start, end)
+                for source_id, message_id in evidence
+                for start, end in _matching_spans(
+                    posts_by_id[(source_id, message_id)].text, phrase
+                )
+            )
             candidates.append(
                 TagSuggestionCandidate(
                     phrase.capitalize(),
                     phrase,
                     score,
                     occurrences,
-                    evidence[:5],
+                    evidence,
+                    evidence_spans,
                 )
             )
         candidates.sort(key=lambda item: (-item.score, -item.occurrences, item.key))
@@ -323,6 +332,68 @@ def _tokens(text: str) -> tuple[str, ...]:
         if _PREMIER_CONTEXT.intersection(neighbors):
             lemmas[index] = "премьер"
     return tuple(lemma for lemma in lemmas if lemma)
+
+
+def _matching_spans(text: str, phrase: str) -> tuple[tuple[int, int], ...]:
+    url_spans = [match.span() for match in _URLS.finditer(text)]
+    raw_matches = [
+        match
+        for match in _WORDS.finditer(text)
+        if not any(
+            start < match.end() and end > match.start() for start, end in url_spans
+        )
+    ]
+    raw_tokens = [
+        unicodedata.normalize("NFKC", match.group()).casefold() for match in raw_matches
+    ]
+    lemmas = [_lemma(token) for token in raw_tokens]
+    for index, token in enumerate(raw_tokens):
+        if token != "премьера":
+            if (
+                token in _BEN_GVIR_FORMS
+                and index > 0
+                and raw_tokens[index - 1] == "бен"
+            ):
+                lemmas[index] = "гвир"
+            continue
+        neighbors = [
+            lemmas[index - 1] if index > 0 else "",
+            lemmas[index + 1] if index + 1 < len(lemmas) else "",
+        ]
+        if _PREMIER_CONTEXT.intersection(neighbors):
+            lemmas[index] = "премьер"
+    matched_tokens = [lemma for lemma in _tokens(phrase) if lemma]
+    if not matched_tokens:
+        return ()
+    if len(matched_tokens) == 1:
+        return tuple(
+            match.span()
+            for match, lemma in zip(raw_matches, lemmas, strict=True)
+            if lemma == matched_tokens[0]
+        )
+    result: list[tuple[int, int]] = []
+    for start_index, lemma in enumerate(lemmas):
+        if lemma != matched_tokens[0]:
+            continue
+        matched_index = 1
+        end_index = start_index
+        for candidate_index in range(start_index + 1, len(lemmas)):
+            candidate_lemma = lemmas[candidate_index]
+            if not candidate_lemma:
+                continue
+            if candidate_lemma != matched_tokens[matched_index]:
+                break
+            matched_index += 1
+            end_index = candidate_index
+            if matched_index == len(matched_tokens):
+                result.append(
+                    (
+                        raw_matches[start_index].start(),
+                        raw_matches[end_index].end(),
+                    )
+                )
+                break
+    return tuple(result)
 
 
 def _token_set(text: str) -> frozenset[str]:

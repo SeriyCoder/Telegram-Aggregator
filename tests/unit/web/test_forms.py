@@ -36,6 +36,18 @@ def test_empty_form_values_mean_an_unfiltered_feed() -> None:
     assert query.bookmarked_only is False
 
 
+@pytest.mark.parametrize("bucket", ["0", "1", "2", "3+"])
+def test_post_query_accepts_each_tag_coverage_bucket(bucket: str) -> None:
+    query = parse_post_query({"tag_count": bucket})
+
+    assert query.tag_count == bucket
+
+
+def test_post_query_rejects_unknown_tag_coverage_bucket() -> None:
+    with pytest.raises(ValueError):
+        parse_post_query({"tag_count": "many"})
+
+
 def test_datetime_local_values_are_normalized_to_utc() -> None:
     query = parse_post_query(
         {

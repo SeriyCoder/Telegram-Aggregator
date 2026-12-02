@@ -9,6 +9,25 @@ import pytest
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "exports"
 
 
+@pytest.mark.parametrize("scope", ["untagged", "lt2", "lt3", "all"])
+def test_tagging_cli_accepts_each_assignment_scope(scope: str) -> None:
+    from telegram_knowledge_base.__main__ import _parser
+
+    arguments = _parser().parse_args(
+        ["tagging", "analyze", "9001", "--assignment-scope", scope]
+    )
+
+    assert arguments.assignment_scope == scope
+
+
+def test_tagging_cli_defaults_assignment_scope_to_untagged() -> None:
+    from telegram_knowledge_base.__main__ import _parser
+
+    arguments = _parser().parse_args(["tagging", "analyze", "9001"])
+
+    assert arguments.assignment_scope == "untagged"
+
+
 def test_local_entrypoint_initializes_database_without_network(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
