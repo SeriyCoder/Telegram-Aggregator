@@ -4,6 +4,7 @@ from typing import Literal, Protocol
 
 from telegram_knowledge_base.domain.models import (
     FilterRule,
+    ImportDirectory,
     Post,
     PostPage,
     PostQuery,
@@ -113,6 +114,14 @@ class ImportStore(Protocol):
         *,
         skipped_messages: int,
     ) -> int: ...
+
+
+class ImportDirectoryStore(Protocol):
+    def list_import_directories(self) -> list[ImportDirectory]: ...
+
+    def add_import_directory(self, path: str, key: str) -> ImportDirectory: ...
+
+    def remove_import_directory(self, directory_id: int) -> None: ...
 
 
 class KnowledgeStore(Protocol):

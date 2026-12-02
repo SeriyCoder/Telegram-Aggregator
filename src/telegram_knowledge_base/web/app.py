@@ -28,7 +28,10 @@ from telegram_knowledge_base.application.collections import (
     create_collection,
     refresh_collection,
 )
-from telegram_knowledge_base.application.importing import import_export_inbox
+from telegram_knowledge_base.application.importing import (
+    import_export_inbox,
+    registered_import_roots,
+)
 from telegram_knowledge_base.application.knowledge import (
     add_tag_example,
     create_filter_rule,
@@ -65,6 +68,11 @@ from telegram_knowledge_base.application.tagging import (
     set_context_tag_blocked,
     set_hashtag_blocked,
 )
+from telegram_knowledge_base.config.import_paths import (
+    ImportPathError,
+    import_directory_key,
+    validate_import_directory,
+)
 from telegram_knowledge_base.config.settings import Settings, load_settings
 from telegram_knowledge_base.domain.models import SourceDeletionSummary, TaggingRun
 from telegram_knowledge_base.web.dependencies import (
@@ -85,6 +93,14 @@ _SESSION_SECONDS = int(DEFAULT_SESSION_TTL.total_seconds())
 _REMEMBERED_SESSION_SECONDS = int(REMEMBERED_SESSION_TTL.total_seconds())
 _PACKAGE = Path(__file__).resolve().parent
 _EXPECTED_ORIGIN = "http://127.0.0.1:8765"
+_IMPORT_PATH_ERRORS = {
+    "empty_path": "Укажите полный путь к папке.",
+    "relative_path": "Укажите полный путь, начиная с буквы диска, например C:\\...",
+    "drive_root": "Корень диска добавить нельзя — укажите конкретную папку.",
+    "network_or_device_path": "Сетевые и специальные пути не поддерживаются.",
+    "unsafe_path": "Ссылки и точки соединения (junction) не поддерживаются.",
+    "not_a_directory": "Папка не найдена или недоступна.",
+}
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -106,6 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         *,
         deletion_preview: tuple[SourceDeletionSummary, ...] = (),
         deletion_error: str | None = None,
+        directory_error: str | None = None,
         status_code: int = 200,
     ) -> Response:
         response = content_response(
@@ -116,6 +133,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "sources": store.list_sources(),
                 "counts": store.count_posts_by_source(),
                 "inbox_dir": current.inbox_dir,
+                "import_directories": store.list_import_directories(),
+                "import_directory_error": directory_error,
                 "inbox_imports": store.list_export_imports(),
                 "last_inbox_report": app.state.last_inbox_report,
                 "inbox_import_busy": app.state.inbox_import_busy,
@@ -1310,12 +1329,79 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             with AccountLock(current.data_dir / "inbox-import.lock"):
                 app.state.last_inbox_report = import_export_inbox(
-                    store, current.inbox_dir
+                    store,
+                    current.inbox_dir,
+                    extra_dirs=registered_import_roots(store),
                 )
                 app.state.inbox_import_busy = False
         except AccountInUse:
             app.state.inbox_import_busy = True
         return RedirectResponse("/sources#import-inbox", status_code=303)
+
+    @app.post("/sources/import-directories")
+    def import_directory_add(
+        request: Request,
+        path: str | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            directory = validate_import_directory(path or "")
+        except ImportPathError as error:
+            message = _IMPORT_PATH_ERRORS.get(
+                error.category, "Эту папку нельзя добавить."
+            )
+            return sources_response(
+                request, store, directory_error=message, status_code=400
+            )
+        try:
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                store.add_import_directory(
+                    str(directory), import_directory_key(directory)
+                )
+        except AccountInUse:
+            return sources_response(
+                request,
+                store,
+                directory_error="Импорт выполняется. Повторите позже.",
+                status_code=409,
+            )
+        except ValueError:
+            return sources_response(
+                request,
+                store,
+                directory_error="Эта папка уже добавлена.",
+                status_code=400,
+            )
+        return RedirectResponse("/sources#import-directories", status_code=303)
+
+    @app.post("/sources/import-directories/{directory_id}/delete")
+    def import_directory_remove(
+        directory_id: int,
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                store.remove_import_directory(directory_id)
+        except AccountInUse:
+            return sources_response(
+                request,
+                store,
+                directory_error="Импорт выполняется. Повторите позже.",
+                status_code=409,
+            )
+        except ValueError:
+            return sources_response(
+                request,
+                store,
+                directory_error="Папка не найдена.",
+                status_code=404,
+            )
+        return RedirectResponse("/sources#import-directories", status_code=303)
 
     @app.post("/sources/delete-preview", response_class=HTMLResponse)
     def source_delete_preview(

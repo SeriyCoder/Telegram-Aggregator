@@ -20,6 +20,7 @@ from telegram_knowledge_base.domain.filtering import (
 from telegram_knowledge_base.domain.models import (
     ExportImportRecord,
     FilterRule,
+    ImportDirectory,
     Pin,
     Post,
     PostPage,
@@ -88,6 +89,33 @@ class Repository:
             Source(row[0], row[1], row[2] or "", True, True, bool(row[3]))
             for row in rows
         ]
+
+    def list_import_directories(self) -> list[ImportDirectory]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, path FROM import_directories ORDER BY path_key, id"
+            ).fetchall()
+        return [ImportDirectory(int(row[0]), str(row[1])) for row in rows]
+
+    def add_import_directory(self, path: str, key: str) -> ImportDirectory:
+        with self._connection() as connection, connection:
+            try:
+                cursor = connection.execute(
+                    "INSERT INTO import_directories (path, path_key, created_at) "
+                    "VALUES (?, ?, ?)",
+                    (path, key, datetime.now(UTC).isoformat()),
+                )
+            except sqlite3.IntegrityError as error:
+                raise ValueError("Эта папка уже добавлена.") from error
+        return ImportDirectory(int(cursor.lastrowid or 0), path)
+
+    def remove_import_directory(self, directory_id: int) -> None:
+        with self._connection() as connection, connection:
+            cursor = connection.execute(
+                "DELETE FROM import_directories WHERE id = ?", (directory_id,)
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("Папка не найдена.")
 
     def preview_source_deletion(
         self, source_ids: Sequence[str]

@@ -370,3 +370,135 @@ def test_inbox_import_assigns_hashtags_to_first_import_only(tmp_path: Path) -> N
     assert next(
         record for record in page.items if record.post.text == "Original #InboxTopic"
     )
+
+
+def _channel_document(channel_id: int, title: str, count: int = 1) -> str:
+    messages = [
+        {
+            "id": index + 1,
+            "type": "message",
+            "date_unixtime": str(1_767_225_600 + index),
+            "text": f"synthetic {title} post {index}",
+            "text_entities": [],
+        }
+        for index in range(count)
+    ]
+    return json.dumps(
+        {
+            "id": channel_id,
+            "name": title,
+            "type": "public_channel",
+            "messages": messages,
+        }
+    )
+
+
+def test_extra_folders_import_each_nested_export_independently(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    desktop = tmp_path / "Telegram Desktop"
+    first = desktop / "Channel One" / "ChatExport_2026-12-01" / "result.json"
+    second = desktop / "Folder" / "Channel Two" / "export" / "result.json"
+    for path, channel_id, title in ((first, 111, "Alpha"), (second, 222, "Beta")):
+        path.parent.mkdir(parents=True)
+        path.write_text(_channel_document(channel_id, title), encoding="utf-8")
+    original = {path: path.read_bytes() for path in (first, second)}
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+
+    report = import_export_inbox(repository, inbox, extra_dirs=[desktop])
+
+    assert sorted(item.source_title or "" for item in report.files) == [
+        "Alpha",
+        "Beta",
+    ]
+    assert {source.telegram_id for source in repository.list_sources()} == {
+        "111",
+        "222",
+    }
+    assert {path: path.read_bytes() for path in original} == original
+    assert import_export_inbox(repository, inbox, extra_dirs=[desktop]).files == []
+
+
+def test_overlapping_extra_folders_process_each_file_once(tmp_path: Path) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    parent = tmp_path / "exports"
+    child = parent / "Channel"
+    export = child / "result.json"
+    child.mkdir(parents=True)
+    export.write_text(_channel_document(333, "Gamma"), encoding="utf-8")
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+
+    report = import_export_inbox(
+        repository, tmp_path / "inbox", extra_dirs=[parent, child, parent]
+    )
+
+    assert [item.status for item in report.files] == ["imported"]
+    assert repository.count_posts() == 1
+
+
+def test_limit_of_fifty_is_shared_by_inbox_and_extra_folders(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    inbox = tmp_path / "inbox"
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for folder in (inbox, first, second):
+        folder.mkdir()
+    for index in range(60):
+        folder = (inbox, first, second)[index % 3]
+        (folder / f"{index:02}.json").write_text(
+            _channel_document(1000 + index, f"Channel {index}"), encoding="utf-8"
+        )
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+
+    report = import_export_inbox(repository, inbox, extra_dirs=[first, second])
+
+    assert len(report.files) == 50
+    assert report.remaining_count == 10
+    assert repository.count_posts() == 50
+
+
+def test_unavailable_extra_folder_is_reported_without_stopping_others(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    missing = tmp_path / "private-missing-folder"
+    available = tmp_path / "available"
+    available.mkdir()
+    (available / "export.json").write_text(
+        _channel_document(444, "Delta"), encoding="utf-8"
+    )
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+
+    report = import_export_inbox(
+        repository, tmp_path / "inbox", extra_dirs=[missing, available]
+    )
+
+    assert [item.status for item in report.files] == ["error", "imported"]
+    assert report.files[0].error_category == "directory_unavailable"
+    assert str(missing) not in repr(report)
+    assert missing.name not in repr(report)

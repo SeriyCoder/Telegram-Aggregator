@@ -185,7 +185,7 @@ def test_sources_page_shows_fixed_inbox_and_import_action(
 
     assert page.status_code == 200
     assert str(load_settings().data_dir / "inbox") in page.text
-    assert "Проверить папку" in page.text
+    assert "Проверить все папки" in page.text
 
 
 def test_authenticated_import_inbox_action_redirects_without_post_text(
@@ -1420,3 +1420,122 @@ def test_selected_hashtag_backfill_adds_a_separate_assignment_reason(
         TagOrigin.MANUAL,
         TagOrigin.HASHTAG,
     }
+
+
+def _setup_session(client: TestClient) -> str:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    return csrf_token(client.get("/sources").text)
+
+
+def test_sources_page_separates_import_folders_and_imported_sources(
+    client: TestClient,
+) -> None:
+    _setup_session(client)
+
+    page = client.get("/sources")
+
+    assert "Папки импорта" in page.text
+    assert "Импортированные источники" in page.text
+    assert 'action="/sources/import-directories"' in page.text
+    assert 'name="path"' in page.text
+    assert "Предварительный просмотр удаления" in page.text
+    assert re.search(r"<details(?![^>]*\bopen\b)[^>]*>\s*<summary>Папки", page.text)
+
+
+def test_added_import_folder_persists_and_imports_nested_exports(
+    client: TestClient, web_database: Path, tmp_path: Path
+) -> None:
+    token = _setup_session(client)
+    folder = tmp_path / "Telegram Desktop"
+    export = folder / "Channel" / "ChatExport_2026-12-01" / "result.json"
+    export.parent.mkdir(parents=True)
+    fixture = Path(__file__).resolve().parents[2] / "fixtures" / "exports"
+    export.write_bytes((fixture / "public_channel.json").read_bytes())
+    repository = Repository(web_database)
+    posts_before = repository.count_posts()
+
+    added = client.post(
+        "/sources/import-directories",
+        data={"path": str(folder), "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert added.status_code == 303
+    assert added.headers["location"] == "/sources#import-directories"
+    assert repository.count_posts() == posts_before
+    page = client.get("/sources")
+    assert str(folder) in page.text
+
+    imported = client.post(
+        "/sources/import-inbox",
+        data={"csrf_token": csrf_token(page.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert imported.status_code == 303
+    assert repository.count_posts() == posts_before + 2
+    assert "Plain synthetic post" not in client.get("/sources").text
+
+
+def test_removing_import_folder_keeps_imported_sources_and_files(
+    client: TestClient, web_database: Path, tmp_path: Path
+) -> None:
+    token = _setup_session(client)
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    repository = Repository(web_database)
+    directory = repository.add_import_directory(str(folder), str(folder).casefold())
+    sources_before = repository.list_sources()
+    posts_before = repository.count_posts()
+
+    response = client.post(
+        f"/sources/import-directories/{directory.id}/delete",
+        data={"csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    assert repository.list_import_directories() == []
+    assert repository.list_sources() == sources_before
+    assert repository.count_posts() == posts_before
+    assert folder.is_dir()
+
+
+def test_invalid_or_duplicate_import_folder_is_rejected_without_echo(
+    client: TestClient, web_database: Path, tmp_path: Path
+) -> None:
+    token = _setup_session(client)
+    secret_path = str(tmp_path / "private-missing-folder-name")
+    folder = tmp_path / "exports"
+    folder.mkdir()
+
+    missing = client.post(
+        "/sources/import-directories",
+        data={"path": secret_path, "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    first = client.post(
+        "/sources/import-directories",
+        data={"path": str(folder), "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    duplicate = client.post(
+        "/sources/import-directories",
+        data={"path": str(folder).upper(), "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert missing.status_code == 400
+    assert "private-missing-folder-name" not in missing.text
+    assert first.status_code == 303
+    assert duplicate.status_code == 400
+    assert len(Repository(web_database).list_import_directories()) == 1

@@ -237,6 +237,18 @@ form .source-delete-check, form .source-delete-confirm { display: flex; }
 .source-delete-check input[type="checkbox"],
 .source-delete-confirm input[type="checkbox"] { margin: 0; width: auto; }
 .source-deletion-confirmation { margin: 1rem 0; }
+.import-directory-list { display: grid; gap: .5rem; list-style: none; margin: 0; padding: 0; }
+.import-directory-list li {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  justify-content: space-between;
+}
+.import-directory-list code { overflow-wrap: anywhere; }
+.import-directory-list form { margin: 0; }
+.import-directory-add { max-width: 40rem; }
+#import-inbox code { overflow-wrap: anywhere; }
 .deletion-help { margin: .75rem 0 1rem; }
 .deletion-help summary { color: #175cd3; cursor: pointer; font-weight: 700; }
 .deletion-summary-list { display: grid; gap: .75rem; }

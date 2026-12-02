@@ -1556,3 +1556,39 @@ def test_account_lock_excludes_another_process_and_is_released(tmp_path: Path) -
         env=environment,
     )
     assert released.returncode == 0, released.stderr
+
+
+def test_import_directories_persist_reject_duplicates_and_remove_only_path(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.telegram_export.inbox import sha256_file
+
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    folder = tmp_path / "Telegram Desktop"
+    folder.mkdir()
+    export = folder / "export.json"
+    export.write_text("{}", encoding="utf-8")
+    repository.save_inbox_import(
+        Source("1001", None, "Synthetic Channel", True, True),
+        [Post(1, "kept post", "2026-01-01T00:00:00Z")],
+        sha256_file(export),
+        skipped_messages=0,
+    )
+
+    added = repository.add_import_directory(str(folder), str(folder).casefold())
+    with pytest.raises(ValueError):
+        repository.add_import_directory(str(folder).upper(), str(folder).casefold())
+
+    reopened = Repository(database)
+    assert [item.path for item in reopened.list_import_directories()] == [str(folder)]
+
+    reopened.remove_import_directory(added.id)
+
+    assert reopened.list_import_directories() == []
+    assert reopened.count_posts() == 1
+    assert reopened.has_imported_export(sha256_file(export))
+    assert export.exists()
+    with pytest.raises(ValueError):
+        reopened.remove_import_directory(added.id)

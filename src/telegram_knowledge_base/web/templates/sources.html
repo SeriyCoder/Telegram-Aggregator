@@ -6,22 +6,50 @@
 <p class="notice error" role="alert">{{ source_deletion_error }}</p>
 {% endif %}
 <section class="panel" id="import-inbox">
-  <h2>Папка импорта</h2>
-  <p>Положите сюда JSON-экспорты Telegram Desktop или папки экспорта:</p>
+  <h2 id="import-directories">Папки импорта</h2>
+  {% if import_directory_error %}
+  <p class="notice error" role="alert">{{ import_directory_error }}</p>
+  {% endif %}
+  <p>Основная папка — положите сюда JSON-экспорты Telegram Desktop или папки экспорта:</p>
   <p><code>{{ inbox_dir }}</code></p>
+  <h3>Добавленные папки</h3>
+  {% if import_directories %}
+  <ul class="import-directory-list">
+    {% for directory in import_directories %}
+    <li>
+      <code>{{ directory.path }}</code>
+      <form method="post" action="/sources/import-directories/{{ directory.id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="secondary" type="submit">Убрать из списка</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">Дополнительных папок нет.</p>
+  {% endif %}
+  <form method="post" action="/sources/import-directories" class="import-directory-add">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="import-directory-path">Полный путь к папке</label>
+    <input id="import-directory-path" type="text" name="path" required
+      placeholder="C:\Users\...\Downloads\Telegram Desktop" autocomplete="off" spellcheck="false">
+    <button type="submit">Добавить папку</button>
+  </form>
   <form method="post" action="/sources/import-inbox">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">Проверить папку</button>
+    <button type="submit">Проверить все папки</button>
   </form>
   <details>
-    <summary>Как пользоваться</summary>
+    <summary>Папки импорта: как это работает</summary>
     <ol>
-      <li>Экспортируйте историю одного канала или связанной группы в формате JSON.</li>
-      <li>Скопируйте файл JSON в папку выше или поместите туда папку экспорта.</li>
-      <li>Нажмите «Проверить папку». Уже обработанные файлы повторно не читаются.</li>
+      <li>Экспортируйте историю канала или связанной группы в формате JSON.</li>
+      <li>Положите экспорт в основную папку или добавьте папку, где экспорты уже лежат, например <code>C:\Users\...\Downloads\Telegram Desktop</code>.</li>
+      <li>Нажмите «Проверить все папки». Добавление папки само ничего не импортирует.</li>
     </ol>
-    <p>Повторные и пересекающиеся периоды безопасны: существующие публикации не дублируются и не заменяются. Приложение не скачивает данные из Telegram и не удаляет файлы.</p>
-    <p>За один запуск обрабатывается не более 50 новых файлов; размер одного файла — до 512 МиБ. Остаток можно обработать следующим запуском.</p>
+    <p>В основной папке читаются JSON-файлы в корне и <code>result.json</code> в подпапках первого уровня. В добавленной папке — JSON-файлы в корне и <code>result.json</code> во вложенных папках до трёх уровней, например <code>Telegram Desktop\Канал\ChatExport_2026-12-01\result.json</code>. Каждый экспорт распознаётся по содержимому, поэтому разные каналы в одной папке становятся разными источниками.</p>
+    <p>Уже обработанные файлы повторно не читаются, одинаковые копии в разных папках обрабатываются один раз. Повторные и пересекающиеся периоды безопасны: существующие публикации не дублируются. Ссылки, junction, сетевые пути и корень диска не поддерживаются.</p>
+    <p>За один запуск по всем папкам вместе обрабатывается не более 50 новых файлов; размер одного файла — до 512 МиБ. Остаток обработается следующим запуском.</p>
+    <p>«Убрать из списка» только перестаёт проверять папку: файлы, источники и публикации остаются. Чтобы удалить импортированные данные, выберите источники ниже и используйте предварительный просмотр удаления. Если после этого экспорт остаётся в проверяемой папке, следующий запуск импортирует его снова.</p>
   </details>
   {% if inbox_import_busy %}
   <p role="status">Импорт уже выполняется в другом процессе. Повторите позже.</p>
@@ -111,6 +139,7 @@
   </form>
 </section>
 {% endif %}
+<h2 id="imported-sources">Импортированные источники</h2>
 <form id="source-delete-form" method="post" action="/sources/delete-preview" class="source-selection">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <button class="danger" type="submit" {% if not sources %}disabled{% endif %}>Предварительный просмотр удаления</button>
@@ -133,7 +162,7 @@
     </form>
   </article>
   {% else %}
-  <p class="empty">Источников ещё нет. Импорт выполняется локально до запуска GUI.</p>
+  <p class="empty">Источников ещё нет. Добавьте экспорт в папку импорта и нажмите «Проверить все папки».</p>
   {% endfor %}
 </section>
 {% endblock %}

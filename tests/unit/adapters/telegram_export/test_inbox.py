@@ -70,3 +70,57 @@ def test_sha256_is_based_on_file_contents_not_its_name(tmp_path: Path) -> None:
 
     assert sha256_file(first) == hashlib.sha256(content).hexdigest()
     assert sha256_file(second) == sha256_file(first)
+
+
+def test_extra_folder_candidates_reach_three_nested_levels(tmp_path: Path) -> None:
+    from telegram_knowledge_base.adapters.telegram_export.inbox import (
+        list_directory_candidates,
+    )
+
+    root = tmp_path / "Telegram Desktop"
+    level1 = root / "ChannelA" / "result.json"
+    level2 = root / "ChannelB" / "ChatExport_2026-12-01" / "result.json"
+    level3 = root / "Group" / "ChannelC" / "ChatExport" / "result.json"
+    too_deep = root / "a" / "b" / "c" / "d" / "result.json"
+    nested_other = root / "ChannelA" / "notes.json"
+    for path in (level1, level2, level3, too_deep, nested_other):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+    root_json = root / "manual.json"
+    root_json.write_text("{}", encoding="utf-8")
+
+    candidates = list_directory_candidates(root)
+
+    assert set(candidates) == {root_json, level1, level2, level3}
+    assert candidates == list_directory_candidates(root)
+
+
+def test_extra_folder_walk_skips_linked_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from telegram_knowledge_base.adapters.telegram_export.inbox import (
+        list_directory_candidates,
+    )
+
+    root = tmp_path / "exports"
+    safe = root / "safe" / "result.json"
+    linked = root / "linked" / "result.json"
+    for path in (safe, linked):
+        path.parent.mkdir(parents=True)
+        path.write_text("{}", encoding="utf-8")
+    original = Path.is_symlink
+
+    def is_symlink(path: Path) -> bool:
+        return path == linked.parent or original(path)
+
+    monkeypatch.setattr(Path, "is_symlink", is_symlink)
+
+    assert list_directory_candidates(root) == [safe]
+
+
+def test_missing_extra_folder_has_no_candidates(tmp_path: Path) -> None:
+    from telegram_knowledge_base.adapters.telegram_export.inbox import (
+        list_directory_candidates,
+    )
+
+    assert list_directory_candidates(tmp_path / "missing") == []

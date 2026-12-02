@@ -670,3 +670,34 @@ def test_unmarked_group_refusal_does_not_reveal_members_or_comments(
     assert "Synthetic Member" not in combined
     assert "user100" not in combined
     assert "group message that must never be imported" not in combined
+
+
+def test_import_inbox_command_uses_registered_folders_without_printing_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.config.settings import load_settings
+
+    data_dir = tmp_path / "data"
+    folder = tmp_path / "private-desktop-folder"
+    export = folder / "Channel" / "ChatExport" / "result.json"
+    export.parent.mkdir(parents=True)
+    export.write_bytes((FIXTURES / "public_channel.json").read_bytes())
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    database = load_settings().database_path
+    initialize_database(database)
+    Repository(database).add_import_directory(str(folder), str(folder).casefold())
+    monkeypatch.setattr(sys, "argv", ["telegram_knowledge_base", "import-inbox"])
+
+    assert main() == 0
+
+    output = capsys.readouterr()
+    rendered = output.out + output.err
+    assert "New: 2" in rendered
+    assert str(folder) not in rendered
+    assert folder.name not in rendered
+    assert Repository(database).count_posts() == 2

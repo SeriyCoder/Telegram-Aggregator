@@ -1,14 +1,17 @@
+import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from telegram_knowledge_base.adapters.telegram_export.inbox import (
     InboxFileError,
+    list_directory_candidates,
     list_inbox_candidates,
     sha256_file,
 )
 from telegram_knowledge_base.adapters.telegram_export.parser import (
     parse_export,
 )
-from telegram_knowledge_base.application.ports import ImportStore
+from telegram_knowledge_base.application.ports import ImportDirectoryStore, ImportStore
 from telegram_knowledge_base.domain.models import (
     ChannelExport,
     ExportKind,
@@ -49,7 +52,11 @@ def _validate_export(store: ImportStore, export: ChannelExport) -> None:
 
 
 def import_export_inbox(
-    store: ImportStore, inbox_dir: Path, *, limit: int = 50
+    store: ImportStore,
+    inbox_dir: Path,
+    *,
+    limit: int = 50,
+    extra_dirs: Sequence[Path] = (),
 ) -> InboxImportReport:
     if limit < 1:
         raise ValueError("The inbox import limit must be positive.")
@@ -59,7 +66,12 @@ def import_export_inbox(
     attempted = 0
     deferred_hashes: set[str] = set()
 
-    for path in list_inbox_candidates(inbox_dir):
+    for path in _collect_candidates(inbox_dir, extra_dirs):
+        if path is None:
+            results.append(
+                InboxImportItem(status="error", error_category="directory_unavailable")
+            )
+            continue
         try:
             content_sha256 = sha256_file(path)
         except InboxFileError as error:
@@ -127,3 +139,46 @@ def import_export_inbox(
         files=results,
         remaining_count=len(deferred_hashes),
     )
+
+
+def registered_import_roots(store: ImportDirectoryStore) -> list[Path]:
+    return [Path(item.path) for item in store.list_import_directories()]
+
+
+def _collect_candidates(
+    inbox_dir: Path, extra_dirs: Sequence[Path]
+) -> list[Path | None]:
+    collected: list[Path | None] = []
+    seen_files: set[str] = set()
+    seen_roots: set[str] = set()
+
+    def add(paths: list[Path]) -> None:
+        for path in paths:
+            key = _path_key(path)
+            if key not in seen_files:
+                seen_files.add(key)
+                collected.append(path)
+
+    add(list_inbox_candidates(inbox_dir))
+    for root in extra_dirs:
+        root_key = _path_key(root)
+        if root_key in seen_roots:
+            continue
+        seen_roots.add(root_key)
+        try:
+            available = root.is_dir()
+        except OSError:
+            available = False
+        if not available:
+            collected.append(None)
+            continue
+        add(list_directory_candidates(root))
+    return collected
+
+
+def _path_key(path: Path) -> str:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    return os.path.normcase(str(resolved)).casefold()

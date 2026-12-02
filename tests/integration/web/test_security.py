@@ -531,3 +531,63 @@ def test_catalog_import_and_evidence_review_require_csrf_and_loopback_origin(
         assert private_marker not in response.text
     assert private_marker not in caplog.text
     assert repository.list_tags() == before_tags
+
+
+def test_import_directory_routes_require_authentication(
+    client: TestClient, web_database: Path, tmp_path: Path
+) -> None:
+    repository = Repository(web_database)
+    folder = tmp_path / "exports"
+    folder.mkdir()
+
+    add = client.post(
+        "/sources/import-directories",
+        data={"path": str(folder)},
+        follow_redirects=False,
+    )
+    remove = client.post("/sources/import-directories/1/delete", follow_redirects=False)
+
+    for response in (add, remove):
+        assert response.status_code == 303
+        assert response.headers["location"] in {"/login", "/setup"}
+    assert repository.list_import_directories() == []
+
+
+def test_import_directory_routes_require_csrf_and_loopback_origin(
+    client: TestClient, web_database: Path, tmp_path: Path
+) -> None:
+    repository = Repository(web_database)
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    kept = repository.add_import_directory(str(folder / "kept"), "kept-key")
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/sources").text)
+
+    missing_token = client.post(
+        "/sources/import-directories",
+        data={"path": str(folder)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_add = client.post(
+        "/sources/import-directories",
+        data={"path": str(folder), "csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+    foreign_remove = client.post(
+        f"/sources/import-directories/{kept.id}/delete",
+        data={"csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    for response in (missing_token, foreign_add, foreign_remove):
+        assert response.status_code in {400, 403}
+    assert [item.id for item in repository.list_import_directories()] == [kept.id]

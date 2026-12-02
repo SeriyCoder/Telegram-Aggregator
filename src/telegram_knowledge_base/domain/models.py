@@ -73,6 +73,12 @@ class InboxImportReport:
 
 
 @dataclass(frozen=True, slots=True)
+class ImportDirectory:
+    id: int
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
 class HashtagBackfillSourceResult:
     source_id: str
     new_tags: int = 0

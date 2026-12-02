@@ -14,6 +14,7 @@ from telegram_knowledge_base.application.importing import (
     SourceDisabledError,
     import_channel_export,
     import_export_inbox,
+    registered_import_roots,
 )
 from telegram_knowledge_base.application.tagging import (
     analyze_source_tags,
@@ -170,7 +171,11 @@ def main() -> int:
         if arguments.command == "import-inbox":
             try:
                 with AccountLock(settings.data_dir / "inbox-import.lock"):
-                    inbox_report = import_export_inbox(repository, settings.inbox_dir)
+                    inbox_report = import_export_inbox(
+                        repository,
+                        settings.inbox_dir,
+                        extra_dirs=registered_import_roots(repository),
+                    )
             except AccountInUse:
                 print("An inbox import is already running.", file=sys.stderr)
                 return 1

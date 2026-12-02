@@ -3,9 +3,9 @@
 | Field | Value |
 | --- | --- |
 | phase | Phase 1 - MVP |
-| current_item | — |
-| stage | idle |
-| active_memo | — |
+| current_item | FUTURE-21 |
+| stage | implement |
+| active_memo | `doc/work/active/FUTURE-21-memo.md` |
 | last_audit | 2026-11-30 |
 | updated | 2026-12-02 |
 | contour_size | Full |
