@@ -81,3 +81,26 @@ def test_query_normalizes_tag_keys_and_preserves_order_without_duplicates() -> N
 def test_query_rejects_a_nonlocal_content_cursor() -> None:
     with pytest.raises(ValueError):
         validate_query(PostQuery(cursor="https://example.invalid/private-post"))
+
+
+def test_query_preserves_multiple_sources_and_bookmark_state() -> None:
+    query = validate_query(
+        PostQuery(
+            source_ids=("1001", "1002"),
+            bookmark_state="not_bookmarked",
+            tag_keys=(" Python ",),
+        )
+    )
+
+    assert query.source_ids == ("1001", "1002")
+    assert query.bookmark_state == "not_bookmarked"
+    assert query.tag_keys == ("python",)
+
+
+def test_query_rejects_an_unknown_bookmark_state() -> None:
+    with pytest.raises(ValueError):
+        validate_query(PostQuery(bookmark_state="sometimes"))  # type: ignore[arg-type]
+
+
+def test_query_accepts_the_maximum_page_size() -> None:
+    assert validate_query(PostQuery(limit=500)).limit == 500

@@ -4,6 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 from web_helpers import csrf_token
 
+from telegram_knowledge_base.adapters.storage.repository import Repository
+
 
 def test_content_routes_do_not_serve_database_or_source_paths(
     client: TestClient,
@@ -37,6 +39,110 @@ def test_login_setup_and_errors_do_not_echo_sentinel_secrets(
     )
     rendered = response.text + "\n".join(response.headers.values())
     assert secret not in rendered
+
+
+def test_collection_creation_requires_authentication(client: TestClient) -> None:
+    marker = "SyntheticPrivateCollectionMarker"
+
+    response = client.post(
+        "/collections",
+        data={"name": marker, "sources": "1001", "q": marker},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] in {"/login", "/setup"}
+    assert marker not in response.text
+
+
+def test_collection_creation_requires_csrf_and_loopback_origin_without_echoing_content(
+    client: TestClient,
+) -> None:
+    marker = "SyntheticPrivateCollectionMarker"
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/").text)
+
+    missing_token = client.post(
+        "/collections",
+        data={"name": marker, "sources": "1001", "q": marker},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/collections",
+        data={
+            "name": marker,
+            "sources": "1001",
+            "q": marker,
+            "csrf_token": token,
+        },
+        headers={"Origin": "https://evil.invalid"},
+    )
+    missing_refresh_token = client.post(
+        "/collections/1/refresh",
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_refresh_origin = client.post(
+        "/collections/1/refresh",
+        data={"csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert missing_token.status_code in {400, 403}
+    assert foreign_origin.status_code in {400, 403}
+    assert missing_refresh_token.status_code in {400, 403}
+    assert foreign_refresh_origin.status_code in {400, 403}
+    assert marker not in (
+        missing_token.text
+        + foreign_origin.text
+        + missing_refresh_token.text
+        + foreign_refresh_origin.text
+    )
+
+
+def test_pin_mutation_requires_authentication_and_csrf(client: TestClient) -> None:
+    unauthenticated = client.post(
+        "/posts/1001/1/pin",
+        data={"present": "on"},
+        follow_redirects=False,
+    )
+
+    assert unauthenticated.status_code == 303
+    assert unauthenticated.headers["location"] in {"/login", "/setup"}
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    feed = client.get("/")
+    token = csrf_token(feed.text)
+    missing_token = client.post(
+        "/posts/1001/1/pin",
+        data={"present": "on"},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/posts/1001/1/pin",
+        data={"present": "on", "csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert missing_token.status_code == 403
+    assert foreign_origin.status_code == 403
 
 
 def test_post_mutation_requires_csrf_and_exact_loopback_origin(
@@ -112,6 +218,71 @@ def test_import_inbox_route_requires_csrf_and_loopback_origin(
     assert missing_token.status_code in {400, 403}
     assert foreign_origin.status_code in {400, 403}
     assert repository.count_posts() == post_count
+
+
+def test_source_deletion_routes_require_authentication(
+    client: TestClient, web_database: Path
+) -> None:
+    repository = Repository(web_database)
+    source_ids = {source.telegram_id for source in repository.list_sources()}
+    posts_before = repository.count_posts()
+    payload = {"source_ids": ["1001"]}
+
+    preview = client.post(
+        "/sources/delete-preview", data=payload, follow_redirects=False
+    )
+    confirm = client.post(
+        "/sources/delete",
+        data={**payload, "confirm": "on"},
+        follow_redirects=False,
+    )
+
+    for response in (preview, confirm):
+        assert response.status_code == 303
+        assert response.headers["location"] in {"/login", "/setup"}
+        assert "SyntheticPrivate" not in response.text
+    assert {source.telegram_id for source in repository.list_sources()} == source_ids
+    assert repository.count_posts() == posts_before
+
+
+def test_source_deletion_routes_require_csrf_and_loopback_origin(
+    client: TestClient, web_database: Path
+) -> None:
+    repository = Repository(web_database)
+    source_ids = {source.telegram_id for source in repository.list_sources()}
+    posts_before = repository.count_posts()
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    page = client.get("/sources")
+    token = csrf_token(page.text)
+
+    missing_token = client.post(
+        "/sources/delete-preview",
+        data={"source_ids": ["1001"]},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/sources/delete",
+        data={
+            "source_ids": ["1001"],
+            "confirm": "on",
+            "csrf_token": token,
+        },
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert missing_token.status_code in {400, 403}
+    assert foreign_origin.status_code in {400, 403}
+    assert {source.telegram_id for source in repository.list_sources()} == source_ids
+    assert repository.count_posts() == posts_before
 
 
 def test_assignment_preparation_requires_auth_csrf_and_valid_target(

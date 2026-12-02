@@ -11,7 +11,13 @@ import pytest
 from telegram_knowledge_base.adapters.storage.lock import AccountLock
 from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
-from telegram_knowledge_base.domain.models import Post, PostQuery, Progress, Source
+from telegram_knowledge_base.domain.models import (
+    Post,
+    PostPage,
+    PostQuery,
+    Progress,
+    Source,
+)
 from telegram_knowledge_base.domain.tagging import (
     TagAssignment,
     TagOrigin,
@@ -63,6 +69,143 @@ def test_sources_can_be_enabled_and_disabled(repository: Repository) -> None:
     ]
     repository.set_enabled("123", True)
     assert repository.list_sources() == [source]
+
+
+def test_source_deletion_preview_reports_exact_impact_without_mutation(
+    repository: Repository,
+) -> None:
+    first = Source("2001", None, "First", True, True)
+    second = Source("2002", None, "Second", True, True)
+    keep = Source("2003", None, "Keep", True, True)
+    first_hash = "1" * 64
+    second_hash = "2" * 64
+    keep_hash = "3" * 64
+    repository.save_inbox_import(
+        first,
+        [Post(1, "first synthetic post", "2026-01-01T00:00:00Z")],
+        first_hash,
+        skipped_messages=0,
+    )
+    repository.save_inbox_import(
+        second,
+        [Post(2, "second synthetic post", "2026-01-02T00:00:00Z")],
+        second_hash,
+        skipped_messages=0,
+    )
+    repository.save_inbox_import(
+        keep,
+        [Post(3, "kept synthetic post", "2026-01-03T00:00:00Z")],
+        keep_hash,
+        skipped_messages=0,
+    )
+    tag = repository.create_tag("Synthetic", "synthetic", None)
+    repository.set_manual_tag("2001", 1, tag.id, True)
+    repository.set_bookmark("2001", 1, True)
+    repository.set_pin("2001", 1, expires_at=None, limit_per_source=10)
+    collection = repository.create_collection(
+        "Two sources", PostQuery(source_ids=("2001", "2002"))
+    )
+    repository.refresh_collection(collection.id)
+    repository.set_collection_tag(collection.id, "2001", 1, "Review", True)
+
+    summaries = {
+        summary.source_id: summary
+        for summary in repository.preview_source_deletion(["2001", "2002"])
+    }
+
+    assert summaries["2001"].post_count == 1
+    assert summaries["2001"].tag_assignment_count == 1
+    assert summaries["2001"].bookmark_count == 1
+    assert summaries["2001"].pin_count == 1
+    assert summaries["2001"].collection_item_count == 1
+    assert summaries["2001"].import_count == 1
+    assert summaries["2002"].post_count == 1
+    assert summaries["2002"].collection_item_count == 1
+    assert {source.telegram_id for source in repository.list_sources()} == {
+        "2001",
+        "2002",
+        "2003",
+    }
+    assert repository.has_imported_export(first_hash)
+    assert repository.has_imported_export(second_hash)
+    assert repository.has_imported_export(keep_hash)
+    assert repository.query_collection(collection.id).items
+
+
+def test_source_deletion_cascades_and_preserves_unselected_data(
+    repository: Repository,
+) -> None:
+    removed = Source("2101", None, "Remove", True, True)
+    kept = Source("2102", None, "Keep", True, True)
+    removed_hash = "4" * 64
+    kept_hash = "5" * 64
+    removed_post = Post(11, "distinctive removedmarker text", "2026-01-01T00:00:00Z")
+    kept_post = Post(12, "distinctive keptmarker text", "2026-01-02T00:00:00Z")
+    repository.save_inbox_import(
+        removed, [removed_post], removed_hash, skipped_messages=0
+    )
+    repository.save_inbox_import(kept, [kept_post], kept_hash, skipped_messages=0)
+    tag = repository.create_tag("Retained tag", "retained tag", None)
+    repository.create_tag_rule(tag.id, "keptmarker")
+    repository.set_manual_tag("2101", 11, tag.id, True)
+    repository.set_manual_tag("2102", 12, tag.id, True)
+    repository.set_bookmark("2101", 11, True)
+    repository.set_bookmark("2102", 12, True)
+    repository.set_pin("2101", 11, expires_at=None, limit_per_source=10)
+    repository.set_pin("2102", 12, expires_at=None, limit_per_source=10)
+    collection = repository.create_collection(
+        "Both sources", PostQuery(source_ids=("2101", "2102"))
+    )
+    repository.refresh_collection(collection.id)
+    repository.set_collection_tag(collection.id, "2101", 11, "Local", True)
+    repository.set_collection_tag(collection.id, "2102", 12, "Local", True)
+
+    repository.delete_sources(["2101"])
+
+    assert [source.telegram_id for source in repository.list_sources()] == ["2102"]
+    assert repository.list_posts("2101") == []
+    assert repository.list_posts("2102") == [kept_post]
+    assert repository.has_imported_export(removed_hash) is False
+    assert repository.has_imported_export(kept_hash) is True
+    assert repository.list_tags() == [tag]
+    assert [pin.source_id for pin in repository.list_pins()] == ["2102"]
+    assert repository.list_collection_tags(collection.id, "2101", 11) == ()
+    assert repository.list_collection_tags(collection.id, "2102", 12) == ("Local",)
+    collection_records = repository.query_collection(collection.id).items
+    assert [record.source_id for record in collection_records] == ["2102"]
+    assert repository.get_collection(collection.id).criteria.source_ids == (
+        "2101",
+        "2102",
+    )
+    assert repository.query_posts(PostQuery(text="removedmarker")).items == []
+    assert repository.query_posts(PostQuery(text="keptmarker")).items
+
+    assert (
+        repository.save_inbox_import(
+            removed, [removed_post], removed_hash, skipped_messages=0
+        )
+        == 1
+    )
+    assert repository.list_posts("2101") == [removed_post]
+
+
+def test_unknown_source_id_aborts_bulk_deletion_without_partial_changes(
+    repository: Repository,
+) -> None:
+    first = Source("2201", None, "First", True, True)
+    second = Source("2202", None, "Second", True, True)
+    repository.save_import(first, [Post(1, "first", "2026-01-01T00:00:00Z")])
+    repository.save_import(second, [Post(2, "second", "2026-01-02T00:00:00Z")])
+
+    with pytest.raises(ValueError):
+        repository.delete_sources(["2201", "missing"])
+
+    assert {source.telegram_id for source in repository.list_sources()} == {
+        "2201",
+        "2202",
+    }
+    assert repository.list_posts("2201")
+    assert repository.list_posts("2202")
 
 
 def test_session_expiry_uses_the_requested_lifetime(repository: Repository) -> None:
@@ -646,6 +789,207 @@ def test_query_combines_source_date_search_tag_and_bookmark(
     assert [(item.source_id, item.post.message_id) for item in page.items] == [
         ("1001", 1)
     ]
+
+
+def test_multi_source_query_combines_search_date_or_tags_and_bookmark_state(
+    repository: Repository,
+) -> None:
+    posts = [
+        (
+            Source("1001", None, "Alpha", True, True),
+            [
+                Post(1, "red needle", "2026-01-01T00:00:00Z"),
+                Post(2, "blue needle", "2026-01-01T00:00:00Z"),
+            ],
+        ),
+        (
+            Source("1002", None, "Beta", True, True),
+            [
+                Post(1, "red needle", "2026-01-01T00:00:00Z"),
+                Post(2, "blue needle", "2026-01-02T00:00:00Z"),
+            ],
+        ),
+        (
+            Source("1003", None, "Gamma", True, True),
+            [Post(1, "blue needle", "2026-01-01T00:00:00Z")],
+        ),
+    ]
+    for source, source_posts in posts:
+        repository.save_import(source, source_posts)
+    red = repository.create_tag("Red", "red", None)
+    blue = repository.create_tag("Blue", "blue", None)
+    repository.create_tag_rule(red.id, "red")
+    repository.create_tag_rule(blue.id, "blue")
+    repository.set_bookmark("1001", 1, True)
+
+    def matching(state: str, *, limit: int = 50, cursor: str | None = None) -> PostPage:
+        return repository.query_posts(
+            PostQuery(
+                text="needle",
+                source_ids=("1001", "1002"),
+                published_from="2026-01-01T00:00:00Z",
+                published_to="2026-01-01T23:59:59Z",
+                tag_keys=("red", "blue"),
+                bookmark_state=state,  # type: ignore[arg-type]
+                limit=limit,
+                cursor=cursor,
+            )
+        )
+
+    def ids(page: PostPage) -> list[tuple[str, int]]:
+        return [(record.source_id, record.post.message_id) for record in page.items]
+
+    assert ids(matching("all")) == [("1001", 1), ("1001", 2), ("1002", 1)]
+    assert ids(matching("bookmarked")) == [("1001", 1)]
+    first = matching("not_bookmarked", limit=1)
+    assert ids(first) == [("1001", 2)]
+    assert first.next_cursor is not None
+    assert ids(matching("not_bookmarked", limit=1, cursor=first.next_cursor)) == [
+        ("1002", 1)
+    ]
+
+
+def test_refreshing_collection_keeps_a_snapshot_until_explicit_refresh(
+    repository: Repository,
+) -> None:
+    source = Source("1001", None, "Alpha", True, True)
+    repository.save_import(source, [Post(1, "needle one", "2026-01-01T00:00:00Z")])
+    collection = repository.create_collection(
+        "Needle", criteria=PostQuery(source_ids=("1001",), text="needle")
+    )
+    repository.refresh_collection(collection.id)
+    initial_count = repository.count_posts()
+    initial = repository.query_collection(collection.id)
+    assert [(item.source_id, item.post.message_id) for item in initial.items] == [
+        ("1001", 1)
+    ]
+
+    repository.save_import(source, [Post(2, "needle two", "2026-01-02T00:00:00Z")])
+
+    assert [
+        (item.source_id, item.post.message_id)
+        for item in repository.query_collection(collection.id).items
+    ] == [("1001", 1)]
+    assert repository.count_posts() == initial_count + 1
+
+    repository.refresh_collection(collection.id)
+
+    assert [
+        (item.source_id, item.post.message_id)
+        for item in repository.query_collection(collection.id).items
+    ] == [("1001", 2), ("1001", 1)]
+    assert repository.count_posts() == initial_count + 1
+
+
+def test_refreshing_a_collection_with_no_matches_saves_an_empty_snapshot(
+    repository: Repository,
+) -> None:
+    repository.save_import(
+        Source("1001", None, "Alpha", True, True),
+        [Post(1, "something else", "2026-01-01T00:00:00Z")],
+    )
+    collection = repository.create_collection(
+        "No matches", criteria=PostQuery(source_ids=("1001",), text="missing")
+    )
+
+    repository.refresh_collection(collection.id)
+
+    assert repository.query_collection(collection.id).items == []
+
+
+def test_collection_tags_are_scoped_and_survive_inactive_membership(
+    repository: Repository,
+) -> None:
+    repository.save_import(
+        Source("1001", None, "Alpha", True, True),
+        [Post(1, "needle", "2026-01-01T00:00:00Z")],
+    )
+    collection = repository.create_collection(
+        "Needle", criteria=PostQuery(source_ids=("1001",), text="needle")
+    )
+    repository.refresh_collection(collection.id)
+    original_tags = repository.list_tags()
+
+    repository.set_collection_tag(collection.id, "1001", 1, "Focus", True)
+    repository.update_collection(
+        collection.id, criteria=PostQuery(source_ids=("1001",), text="absent")
+    )
+    repository.refresh_collection(collection.id)
+
+    assert repository.query_collection(collection.id).items == []
+    assert repository.list_collection_tags(collection.id, "1001", 1) == ("Focus",)
+    assert repository.list_tags() == original_tags
+
+
+def test_child_collection_is_limited_to_parent_snapshot_and_parent_cannot_be_deleted(
+    repository: Repository,
+) -> None:
+    for source, text in [
+        ("1001", "red needle"),
+        ("1002", "red needle"),
+        ("1003", "red needle"),
+    ]:
+        repository.save_import(
+            Source(source, None, source, True, True),
+            [Post(1, text, "2026-01-01T00:00:00Z")],
+        )
+    parent = repository.create_collection(
+        "Parent", criteria=PostQuery(source_ids=("1001", "1002"), text="needle")
+    )
+    repository.refresh_collection(parent.id)
+    child = repository.create_collection(
+        "Child",
+        criteria=PostQuery(text="red"),
+        parent_id=parent.id,
+    )
+
+    repository.refresh_collection(child.id)
+
+    assert [
+        (item.source_id, item.post.message_id)
+        for item in repository.query_collection(child.id).items
+    ] == [("1001", 1), ("1002", 1)]
+    with pytest.raises(ValueError):
+        repository.set_collection_parent(parent.id, child.id)
+    with pytest.raises(ValueError):
+        repository.delete_collection(parent.id)
+
+
+def test_pin_limit_is_per_source_and_expired_pins_release_capacity(
+    repository: Repository,
+) -> None:
+    source_a = Source("1001", None, "Alpha", True, True)
+    source_b = Source("1002", None, "Beta", True, True)
+    repository.save_import(
+        source_a,
+        [
+            Post(1, "first", "2026-01-01T00:00:00Z"),
+            Post(2, "second", "2026-01-01T00:00:00Z"),
+            Post(3, "third", "2026-01-01T00:00:00Z"),
+        ],
+    )
+    repository.save_import(
+        source_b, [Post(2, "same id, another source", "2026-01-01T00:00:00Z")]
+    )
+    now = "2026-01-02T00:00:00Z"
+
+    repository.set_pin("1001", 1, expires_at=now, limit_per_source=1, now=now)
+    repository.set_pin("1001", 2, expires_at=None, limit_per_source=1, now=now)
+    repository.set_pin("1002", 2, expires_at=None, limit_per_source=1, now=now)
+    with pytest.raises(ValueError):
+        repository.set_pin("1001", 3, expires_at=None, limit_per_source=1, now=now)
+
+    assert {
+        (pin.source_id, pin.message_id) for pin in repository.list_pins(now=now)
+    } == {("1001", 2), ("1002", 2)}
+    assert {
+        (record.source_id, record.post.message_id)
+        for record in repository.query_posts(PostQuery(pin_state="pinned")).items
+    } == {("1001", 2), ("1002", 2)}
+    assert {
+        (record.source_id, record.post.message_id)
+        for record in repository.query_posts(PostQuery(pin_state="not_pinned")).items
+    } == {("1001", 1), ("1001", 3)}
 
 
 def test_pagination_is_stable_for_equal_dates_and_has_no_duplicates(

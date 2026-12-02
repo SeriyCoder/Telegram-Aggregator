@@ -1,0 +1,63 @@
+{% macro criteria_fields(sources, criteria=None, filters=None) %}
+<label>Слова в публикации
+  <input type="search" name="q" value="{{ filters.get('q', '') if filters else '' }}" placeholder="Искать по локальному тексту">
+</label>
+<fieldset class="source-options collection-sources">
+  <legend>Источники — выберите несколько</legend>
+  {% for source in sources %}
+  <label>
+    <input type="checkbox" name="sources" value="{{ source.telegram_id }}"
+      {% if criteria and (source.telegram_id in criteria.source_ids or source.telegram_id == criteria.source_id) %}checked{% endif %}
+      {% if filters and source.telegram_id in filters.getlist('sources') %}checked{% endif %}>
+    {{ source.title }}
+  </label>
+  {% else %}
+  <p class="muted">Сначала импортируйте источник.</p>
+  {% endfor %}
+</fieldset>
+<label>С даты
+  <input type="datetime-local" name="from" value="{{ filters.get('from', '') if filters else '' }}">
+</label>
+<label>По дату
+  <input type="datetime-local" name="to" value="{{ filters.get('to', '') if filters else '' }}">
+</label>
+{% if criteria %}
+<label class="check-row">
+  <input type="checkbox" name="clear_from">
+  Снять сохранённую начальную дату
+</label>
+<label class="check-row">
+  <input type="checkbox" name="clear_to">
+  Снять сохранённую конечную дату
+</label>
+{% endif %}
+<label>Теги источников (через запятую)
+  <input name="tags" value="{{ filters.get('tags', '') if filters else (criteria.tag_keys | join(', ') if criteria else '') }}" placeholder="python, политика">
+</label>
+<label>Теги этого сборника (через запятую)
+  <input name="collection_tags" value="{{ filters.get('collection_tags', '') if filters else (criteria.collection_tag_keys | join(', ') if criteria else '') }}" placeholder="важное, прочитать">
+</label>
+<label>Покрытие тегами
+  <select name="tag_count">
+    <option value="" {% if not criteria or not criteria.tag_count %}selected{% endif %}>Любое</option>
+    <option value="0" {% if criteria and criteria.tag_count == '0' %}selected{% endif %}>0 тегов</option>
+    <option value="1" {% if criteria and criteria.tag_count == '1' %}selected{% endif %}>1 тег</option>
+    <option value="2" {% if criteria and criteria.tag_count == '2' %}selected{% endif %}>2 тега</option>
+    <option value="3+" {% if criteria and criteria.tag_count == '3+' %}selected{% endif %}>3 и более</option>
+  </select>
+</label>
+<label>Закладки
+  <select name="bookmark_state">
+    <option value="all" {% if filters and filters.get('bookmark_state', 'all') == 'all' or not filters and (not criteria or criteria.bookmark_state == 'all') %}selected{% endif %}>Все</option>
+    <option value="bookmarked" {% if filters and filters.get('bookmark_state') == 'bookmarked' or not filters and criteria and criteria.bookmark_state == 'bookmarked' %}selected{% endif %}>Избранные</option>
+    <option value="not_bookmarked" {% if filters and filters.get('bookmark_state') == 'not_bookmarked' or not filters and criteria and criteria.bookmark_state == 'not_bookmarked' %}selected{% endif %}>Не избранные</option>
+  </select>
+</label>
+<label>Закрепления
+  <select name="pin_state">
+    <option value="all" {% if filters and filters.get('pin_state', 'all') == 'all' or not filters and (not criteria or criteria.pin_state == 'all') %}selected{% endif %}>Все</option>
+    <option value="pinned" {% if filters and filters.get('pin_state') == 'pinned' or not filters and criteria and criteria.pin_state == 'pinned' %}selected{% endif %}>Закреплённые</option>
+    <option value="not_pinned" {% if filters and filters.get('pin_state') == 'not_pinned' or not filters and criteria and criteria.pin_state == 'not_pinned' %}selected{% endif %}>Без закрепления</option>
+  </select>
+</label>
+{% endmacro %}

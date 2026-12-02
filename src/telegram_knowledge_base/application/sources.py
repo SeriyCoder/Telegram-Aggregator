@@ -1,11 +1,30 @@
 import asyncio
+from collections.abc import Sequence
 from urllib.parse import urlsplit
 
 from telegram_knowledge_base.application.ports import (
     SourceAccessError,
+    SourceDeletionStore,
     SourceResolver,
     SourceStore,
 )
+from telegram_knowledge_base.domain.models import SourceDeletionSummary
+
+
+def _selected_source_ids(source_ids: Sequence[str]) -> tuple[str, ...]:
+    if not source_ids or any(not source_id.strip() for source_id in source_ids):
+        raise ValueError("Выберите хотя бы один корректный источник.")
+    return tuple(dict.fromkeys(source_id.strip() for source_id in source_ids))
+
+
+def preview_source_deletion(
+    store: SourceDeletionStore, source_ids: Sequence[str]
+) -> tuple[SourceDeletionSummary, ...]:
+    return store.preview_source_deletion(_selected_source_ids(source_ids))
+
+
+def delete_sources(store: SourceDeletionStore, source_ids: Sequence[str]) -> None:
+    store.delete_sources(_selected_source_ids(source_ids))
 
 
 def _username(address: str) -> str:

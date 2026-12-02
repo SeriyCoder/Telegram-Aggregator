@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% from "collection_forms.html" import criteria_fields %}
+{% block title %}{{ collection.name }} — сборник{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <p class="eyebrow"><a href="/collections">Сборники</a></p>
+    <h1>{{ collection.name }}</h1>
+    <p class="muted">
+      {% if collection.refreshed_at %}
+      Снимок на {{ collection.refreshed_at }}
+      {% else %}
+      Состав ещё не рассчитан.
+      {% endif %}
+    </p>
+  </div>
+  <form method="post" action="/collections/{{ collection.id }}/refresh">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Обновить состав</button>
+  </form>
+</section>
+<details class="help-panel compact-help">
+  <summary>Что меняют действия на этой странице?</summary>
+  <p>Поиск ниже временно сужает показанный снимок и не меняет его. «Обновить состав» заново применяет сохранённые критерии. Теги здесь действуют только внутри этого сборника; закладки остаются глобальными. Закрепления отдельны, имеют лимит на источник и могут истекать. Дочерние сборники ограничены текущим составом родителя.</p>
+</details>
+<section class="panel collection-manage">
+  <h2>Настройки</h2>
+  <form method="post" action="/collections/{{ collection.id }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Название
+      <input name="name" value="{{ collection.name }}" maxlength="100" required>
+    </label>
+    <label>Родительский сборник
+      <select name="parent_id">
+        <option value="">Без родителя</option>
+        {% for parent in collections %}
+        <option value="{{ parent.id }}" {% if collection.parent_id == parent.id %}selected{% endif %}>{{ parent.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">Сохранить название и иерархию</button>
+  </form>
+  <details class="criteria-editor">
+    <summary>Изменить критерии</summary>
+    <form method="post" action="/collections/{{ collection.id }}/criteria">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ criteria_fields(sources, collection.criteria) }}
+      <label class="check-row">
+        <input type="checkbox" name="clear_search">
+        Снять сохранённый текстовый поиск, если поле поиска оставлено пустым
+      </label>
+      <button type="submit">Сохранить критерии</button>
+    </form>
+  </details>
+  <form method="post" action="/collections/{{ collection.id }}/delete">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="danger" type="submit">Удалить сборник</button>
+  </form>
+</section>
+<form class="filter-bar collection-search" method="get" action="/collections/{{ collection.id }}">
+  <label>Искать внутри снимка
+    <input type="search" name="q" value="{{ filters.get('q', '') }}" placeholder="Слова из публикации">
+  </label>
+  <label>Теги источников
+    <input name="tags" value="{{ filters.get('tags', '') }}" placeholder="python, политика">
+  </label>
+  <label>Теги сборника
+    <input name="collection_tags" value="{{ filters.get('collection_tags', '') }}" placeholder="важное">
+  </label>
+  <label>Закладки
+    <select name="bookmark_state">
+      <option value="all" {% if filters.get('bookmark_state', 'all') == 'all' %}selected{% endif %}>Все</option>
+      <option value="bookmarked" {% if filters.get('bookmark_state') == 'bookmarked' %}selected{% endif %}>Избранные</option>
+      <option value="not_bookmarked" {% if filters.get('bookmark_state') == 'not_bookmarked' %}selected{% endif %}>Не избранные</option>
+    </select>
+  </label>
+  <label>Закрепления
+    <select name="pin_state">
+      <option value="all" {% if filters.get('pin_state', 'all') == 'all' %}selected{% endif %}>Все</option>
+      <option value="pinned" {% if filters.get('pin_state') == 'pinned' %}selected{% endif %}>Закреплённые</option>
+      <option value="not_pinned" {% if filters.get('pin_state') == 'not_pinned' %}selected{% endif %}>Без закрепления</option>
+    </select>
+  </label>
+  <button type="submit">Найти в снимке</button>
+  <a class="button secondary" href="/collections/{{ collection.id }}">Очистить</a>
+</form>
+<section class="feed" aria-label="Публикации сборника">
+  {% for record in page.items %}
+  <article class="post">
+    <header>
+      <div>
+        <strong>{{ record.source_title }}</strong>
+        <p class="post-meta">{{ record.post.published_at }} · ID {{ record.post.message_id }}</p>
+      </div>
+      <form method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/bookmark">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="icon-button" type="submit" name="present" value="{% if not record.bookmarked %}on{% endif %}">
+          {% if record.bookmarked %}Убрать из избранного{% else %}В избранное{% endif %}
+        </button>
+      </form>
+    </header>
+    <form class="pin-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/pin">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="return_to" value="/collections/{{ collection.id }}">
+      {% if not record.pinned %}
+      <label>Закрепить до (необязательно)
+        <input type="datetime-local" name="expires_at">
+      </label>
+      <button type="submit" name="present" value="on">Закрепить</button>
+      {% else %}
+      <span class="muted">Закреплено</span>
+      <label>Изменить срок (пусто — бессрочно)
+        <input type="datetime-local" name="expires_at">
+      </label>
+      <button type="submit" name="present" value="on">Обновить срок</button>
+      <button class="secondary" type="submit" name="present" value="off">Снять</button>
+      {% endif %}
+    </form>
+    <div class="post-text">{{ record.post.text }}</div>
+    <footer>
+      <div class="tag-list">
+        {% for tag in record.tags %}<span class="tag-chip">{{ tag.name }}</span>{% endfor %}
+        {% for tag_name in record.collection_tags %}
+        <form class="inline-form" method="post" action="/collections/{{ collection.id }}/posts/{{ record.source_id }}/{{ record.post.message_id }}/tags">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="name" value="{{ tag_name }}">
+          <button class="tag-chip" type="submit">Снять: {{ tag_name }}</button>
+        </form>
+        {% endfor %}
+      </div>
+      <form class="inline-form" method="post" action="/collections/{{ collection.id }}/posts/{{ record.source_id }}/{{ record.post.message_id }}/tags">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Тег сборника
+          <input name="name" maxlength="100" placeholder="Например, прочитать" required>
+        </label>
+        <button type="submit" name="present" value="on">Добавить</button>
+      </form>
+    </footer>
+  </article>
+  {% else %}
+  <p class="empty">
+    {% if collection.refreshed_at %}
+    В сохранённом снимке нет публикаций по этим фильтрам.
+    {% else %}
+    Снимок пуст. Нажмите «Обновить состав», чтобы рассчитать его.
+    {% endif %}
+  </p>
+  {% endfor %}
+</section>
+{% if page.next_cursor %}
+<nav class="pagination" aria-label="Страницы">
+  <a class="button" href="/collections/{{ collection.id }}?{% for key, value in filters.multi_items() if key != 'cursor' %}{{ key }}={{ value | urlencode }}&{% endfor %}cursor={{ page.next_cursor | urlencode }}">Следующая страница</a>
+</nav>
+{% endif %}
+{% endblock %}

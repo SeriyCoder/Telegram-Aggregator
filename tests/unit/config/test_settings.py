@@ -145,3 +145,64 @@ def test_cloud_synced_data_directory_is_rejected(
 
     with pytest.raises(ValueError):
         load_settings()
+
+
+def test_pin_limit_defaults_to_ten(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from telegram_knowledge_base.config.settings import load_settings
+
+    monkeypatch.setenv("TKB_DATA_DIR", str(tmp_path))
+
+    assert getattr(load_settings(), "pin_limit_per_source", None) == 10
+
+
+@pytest.mark.parametrize(("value", "expected"), [("1", 1), ("500", 500)])
+def test_pin_limit_accepts_configured_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    value: str,
+    expected: int,
+) -> None:
+    from telegram_knowledge_base.config.settings import load_settings
+
+    monkeypatch.setenv("TKB_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TKB_PIN_LIMIT_PER_SOURCE", value)
+
+    assert getattr(load_settings(), "pin_limit_per_source", None) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "501", "not-a-number"])
+def test_pin_limit_rejects_values_outside_the_configured_range(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str
+) -> None:
+    from telegram_knowledge_base.config.settings import load_settings
+
+    monkeypatch.setenv("TKB_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TKB_PIN_LIMIT_PER_SOURCE", value)
+
+    with pytest.raises(ValueError):
+        load_settings()
+
+
+def test_pin_limit_configuration_errors_do_not_disclose_environment_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.config.settings import load_settings
+
+    secret = "synthetic-telegram-secret"
+    monkeypatch.setenv("TKB_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TKB_PIN_LIMIT_PER_SOURCE", "invalid")
+    monkeypatch.setenv("TKB_API_HASH", secret)
+
+    with caplog.at_level(logging.ERROR), pytest.raises(ValueError) as error:
+        load_settings()
+
+    output = capsys.readouterr()
+    assert secret not in str(error.value)
+    assert secret not in caplog.text
+    assert secret not in output.out
+    assert secret not in output.err

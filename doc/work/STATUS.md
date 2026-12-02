@@ -26,3 +26,5 @@
 | 2026-12-02 | FUTURE-10 | Покрытие и каталогизация тегов | `doc/work/archive/phase-1/FUTURE-10-memo.md`, `FUTURE-10-test-plan.md` |
 | 2026-12-02 | FUTURE-13 | Совместная работа нескольких источников | `doc/work/archive/phase-1/FUTURE-13-memo.md`, `FUTURE-13-test-plan.md` |
 | 2026-12-02 | FUTURE-14 | Неподдерживаемые типы сообщений и чатов | `doc/work/archive/phase-1/FUTURE-14-memo.md`, `FUTURE-14-test-plan.md` |
+| 2026-12-02 | FUTURE-15 (включает FUTURE-05) | Сборники публикаций и закрепление | `doc/work/archive/phase-1/FUTURE-15-memo.md`, `FUTURE-15-test-plan.md` |
+| 2026-12-02 | FUTURE-22 | Удаление источников и их данных | `doc/work/archive/phase-1/FUTURE-22-memo.md`, `FUTURE-22-test-plan.md` |

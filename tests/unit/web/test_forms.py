@@ -1,6 +1,7 @@
 import pytest
 
 from telegram_knowledge_base.web.forms import (
+    parse_pin_expiration,
     parse_post_query,
     validate_csrf,
     validate_origin,
@@ -85,3 +86,36 @@ def test_exact_loopback_origin_is_allowed() -> None:
 def test_opaque_browser_origin_is_allowed_with_separate_csrf_gate() -> None:
     validate_origin("null", "http://127.0.0.1:8765")
     validate_csrf("csrf-token", "csrf-token")
+
+
+def test_collection_filter_form_parses_multiple_sources_and_bookmark_state() -> None:
+    query = parse_post_query(
+        {
+            "sources": "1001,1002",
+            "bookmark_state": "not_bookmarked",
+        }
+    )
+
+    assert query.source_ids == ("1001", "1002")
+    assert query.bookmark_state == "not_bookmarked"
+
+
+def test_pin_expiration_converts_local_datetime_to_utc() -> None:
+    from datetime import UTC, datetime
+
+    value = "2026-11-09T06:45"
+    expected = (
+        datetime.fromisoformat(value).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    assert parse_pin_expiration(value) == expected
+    assert parse_pin_expiration(None) is None
+
+
+def test_invalid_pin_expiration_does_not_echo_submitted_text() -> None:
+    secret_marker = "synthetic-private-time-value"
+
+    with pytest.raises(ValueError) as error:
+        parse_pin_expiration(secret_marker)
+
+    assert secret_marker not in str(error.value)

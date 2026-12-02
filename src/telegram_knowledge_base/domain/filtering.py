@@ -34,6 +34,13 @@ def validate_query(query: PostQuery) -> PostQuery:
     source_id = query.source_id
     if source_id is not None and not source_id.strip():
         raise ValueError("The source identifier is invalid.")
+    source_ids: list[str] = []
+    for raw_source_id in query.source_ids:
+        source_id_value = raw_source_id.strip()
+        if not source_id_value:
+            raise ValueError("The source identifier is invalid.")
+        if source_id_value not in source_ids:
+            source_ids.append(source_id_value)
     if query.published_from is not None:
         _timestamp(query.published_from)
     if query.published_to is not None:
@@ -46,22 +53,34 @@ def validate_query(query: PostQuery) -> PostQuery:
         raise ValueError("The publication range is invalid.")
     if query.tag_count not in {None, "0", "1", "2", "3+"}:
         raise ValueError("The tag coverage filter is invalid.")
-    tag_keys: list[str] = []
-    for raw_key in query.tag_keys:
-        key = normalize_tag_key(raw_key)
-        if key not in tag_keys:
-            tag_keys.append(key)
+    if query.bookmark_state not in {"all", "bookmarked", "not_bookmarked"}:
+        raise ValueError("The bookmark filter is invalid.")
+    if query.pin_state not in {"all", "pinned", "not_pinned"}:
+        raise ValueError("The pin filter is invalid.")
+
+    def normalized_keys(raw_keys: tuple[str, ...]) -> tuple[str, ...]:
+        keys: list[str] = []
+        for raw_key in raw_keys:
+            key = normalize_tag_key(raw_key)
+            if key not in keys:
+                keys.append(key)
+        return tuple(keys)
+
     decode_cursor(query.cursor)
     return PostQuery(
         text=query.text,
         source_id=source_id,
         published_from=query.published_from,
         published_to=query.published_to,
-        tag_keys=tuple(tag_keys),
+        tag_keys=normalized_keys(query.tag_keys),
         tag_count=query.tag_count,
         bookmarked_only=query.bookmarked_only,
         limit=query.limit,
         cursor=query.cursor,
+        source_ids=tuple(source_ids),
+        bookmark_state=query.bookmark_state,
+        pin_state=query.pin_state,
+        collection_tag_keys=normalized_keys(query.collection_tag_keys),
     )
 
 

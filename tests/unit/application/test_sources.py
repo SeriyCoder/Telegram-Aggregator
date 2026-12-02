@@ -4,6 +4,7 @@ import traceback
 import pytest
 from conftest import run_offline
 
+import telegram_knowledge_base.application.sources as source_use_cases
 from telegram_knowledge_base.application.ports import SourceAccessError
 from telegram_knowledge_base.application.sources import add_source
 from telegram_knowledge_base.domain.models import Source
@@ -23,6 +24,26 @@ class Store:
 
     def save_source(self, source: Source) -> None:
         self.sources.append(source)
+
+
+class DeletionStore:
+    def __init__(self) -> None:
+        self.source_ids = {"123", "456"}
+        self.previewed: list[tuple[str, ...]] = []
+        self.deleted: list[tuple[str, ...]] = []
+
+    def preview_source_deletion(self, source_ids: tuple[str, ...]) -> tuple[str, ...]:
+        missing = set(source_ids) - self.source_ids
+        if missing:
+            raise ValueError("A selected source does not exist.")
+        self.previewed.append(source_ids)
+        return source_ids
+
+    def delete_sources(self, source_ids: tuple[str, ...]) -> None:
+        missing = set(source_ids) - self.source_ids
+        if missing:
+            raise ValueError("A selected source does not exist.")
+        self.deleted.append(source_ids)
 
 
 def test_manually_selected_public_channel_is_added() -> None:
@@ -86,3 +107,30 @@ def test_source_access_failure_does_not_expose_secrets(
     assert secret not in "".join(traceback.format_exception(error.value))
     assert secret not in caplog.text
     assert store.sources == []
+
+
+def test_source_deletion_rejects_empty_selection_without_storage_mutation() -> None:
+    store = DeletionStore()
+
+    with pytest.raises(ValueError):
+        source_use_cases.preview_source_deletion(store, [])
+
+    assert store.previewed == []
+    assert store.deleted == []
+
+
+def test_duplicate_source_ids_are_previewed_once() -> None:
+    store = DeletionStore()
+
+    source_use_cases.preview_source_deletion(store, ["123", "123"])
+
+    assert store.previewed == [("123",)]
+
+
+def test_unknown_source_id_aborts_bulk_deletion() -> None:
+    store = DeletionStore()
+
+    with pytest.raises(ValueError):
+        source_use_cases.delete_sources(store, ["123", "missing"])
+
+    assert store.deleted == []

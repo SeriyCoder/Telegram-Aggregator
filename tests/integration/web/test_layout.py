@@ -51,10 +51,54 @@ def test_core_pages_exist_after_login(client: TestClient) -> None:
         headers={"Origin": "http://127.0.0.1:8765"},
         follow_redirects=True,
     )
-    for route in ["/", "/tags", "/filters", "/sources"]:
+    for route in ["/", "/tags", "/filters", "/sources", "/collections"]:
         response = client.get(route)
         assert response.status_code == 200
         assert "<main" in response.text
+
+
+def test_sources_page_exposes_accessible_multi_source_delete_control(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/sources")
+
+    assert page.status_code == 200
+    assert 'name="source_ids"' in page.text
+    assert 'type="checkbox"' in page.text
+    assert "Предварительный просмотр удаления" in page.text
+
+
+def test_collection_page_has_collapsed_help_for_its_mechanics(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/collections")
+    assert page.status_code == 200
+    details = re.findall(r"<details\b[^>]*>", page.text)
+
+    assert details
+    assert all(not re.search(r"\bopen(?:\s|=|>)", tag) for tag in details)
 
 
 def test_feed_exposes_coverage_buckets_and_textual_sparse_coverage(

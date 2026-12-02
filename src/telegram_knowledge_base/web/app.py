@@ -2,6 +2,8 @@
 # ruff: noqa: B008
 
 import secrets
+from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlencode
@@ -22,6 +24,10 @@ from telegram_knowledge_base.application.auth import (
     logout,
     setup_password,
 )
+from telegram_knowledge_base.application.collections import (
+    create_collection,
+    refresh_collection,
+)
 from telegram_knowledge_base.application.importing import import_export_inbox
 from telegram_knowledge_base.application.knowledge import (
     add_tag_example,
@@ -38,6 +44,10 @@ from telegram_knowledge_base.application.knowledge import (
     set_manual_tag,
     set_tag_rule_enabled,
     update_tag_catalog,
+)
+from telegram_knowledge_base.application.sources import (
+    delete_sources,
+    preview_source_deletion,
 )
 from telegram_knowledge_base.application.tagging import (
     analyze_source_tags,
@@ -56,13 +66,14 @@ from telegram_knowledge_base.application.tagging import (
     set_hashtag_blocked,
 )
 from telegram_knowledge_base.config.settings import Settings, load_settings
-from telegram_knowledge_base.domain.models import TaggingRun
+from telegram_knowledge_base.domain.models import SourceDeletionSummary, TaggingRun
 from telegram_knowledge_base.web.dependencies import (
     AuthenticationRequired,
     authenticated,
     repository,
 )
 from telegram_knowledge_base.web.forms import (
+    parse_pin_expiration,
     parse_post_query,
     validate_csrf,
     validate_origin,
@@ -88,6 +99,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.last_hashtag_report = None
     app.state.tagging_engine = LocalTaggingEngine()
     templates = Jinja2Templates(directory=str(_PACKAGE / "templates"))
+
+    def sources_response(
+        request: Request,
+        store: Repository,
+        *,
+        deletion_preview: tuple[SourceDeletionSummary, ...] = (),
+        deletion_error: str | None = None,
+        status_code: int = 200,
+    ) -> Response:
+        response = content_response(
+            request,
+            templates,
+            "sources.html",
+            {
+                "sources": store.list_sources(),
+                "counts": store.count_posts_by_source(),
+                "inbox_dir": current.inbox_dir,
+                "inbox_imports": store.list_export_imports(),
+                "last_inbox_report": app.state.last_inbox_report,
+                "inbox_import_busy": app.state.inbox_import_busy,
+                "source_deletion_preview": deletion_preview,
+                "source_deletion_error": deletion_error,
+            },
+        )
+        response.status_code = status_code
+        return response
+
     app.mount(
         "/static",
         StaticFiles(directory=str(_PACKAGE / "static")),
@@ -218,7 +256,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store: Repository = Depends(authenticated),
     ) -> Response:
         query = parse_post_query(
-            {key: value for key, value in request.query_params.multi_items()}
+            _multi_value_mapping(request.query_params.multi_items())
         )
         page = query_posts(store, query)
         return content_response(
@@ -245,6 +283,226 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         secure_form(request, csrf_token)
         set_bookmark(store, source_id, message_id, present == "on")
         return RedirectResponse("/", status_code=303)
+
+    @app.post("/posts/{source_id}/{message_id}/pin")
+    def pin_post(
+        source_id: str,
+        message_id: int,
+        request: Request,
+        expires_at: str | None = Form(None),
+        present: str | None = Form(None),
+        return_to: str | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            if present == "on":
+                store.set_pin(
+                    source_id,
+                    message_id,
+                    expires_at=parse_pin_expiration(expires_at),
+                    limit_per_source=cast(
+                        Settings, request.app.state.settings
+                    ).pin_limit_per_source,
+                )
+            else:
+                store.remove_pin(source_id, message_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Unable to update the pin."
+            ) from None
+        target = "/"
+        if return_to:
+            parts = return_to.split("/")
+            if (
+                len(parts) == 3
+                and parts[1] == "collections"
+                and parts[2].isdecimal()
+                and int(parts[2]) > 0
+            ):
+                target = return_to
+        return RedirectResponse(target, status_code=303)
+
+    @app.get("/collections", response_class=HTMLResponse)
+    def collections(
+        request: Request, store: Repository = Depends(authenticated)
+    ) -> Response:
+        return content_response(
+            request,
+            templates,
+            "collections.html",
+            {
+                "collections": store.list_collections(),
+                "sources": store.list_sources(),
+            },
+        )
+
+    @app.post("/collections", response_class=HTMLResponse)
+    async def create_saved_collection(
+        request: Request, store: Repository = Depends(authenticated)
+    ) -> Response:
+        form = await request.form()
+        values = _multi_value_mapping(form.multi_items())
+        secure_form(request, _mapping_value(values, "csrf_token"))
+        try:
+            parent_id = _optional_positive_id(_mapping_value(values, "parent_id"))
+            collection = create_collection(
+                store,
+                _mapping_value(values, "name"),
+                parse_post_query(values),
+                parent_id,
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Unable to create the collection."
+            ) from None
+        return RedirectResponse(f"/collections/{collection.id}", status_code=303)
+
+    @app.get("/collections/{collection_id}", response_class=HTMLResponse)
+    def collection_detail(
+        collection_id: int,
+        request: Request,
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        try:
+            collection = store.get_collection(collection_id)
+            query = parse_post_query(
+                _multi_value_mapping(request.query_params.multi_items())
+            )
+            page = store.query_collection(collection_id, query)
+            parents = [
+                candidate
+                for candidate in store.list_collections()
+                if candidate.id != collection_id
+            ]
+        except ValueError:
+            raise HTTPException(
+                status_code=404, detail="Collection not found."
+            ) from None
+        return content_response(
+            request,
+            templates,
+            "collection_detail.html",
+            {
+                "collection": collection,
+                "page": page,
+                "sources": store.list_sources(),
+                "collections": parents,
+                "filters": request.query_params,
+            },
+        )
+
+    @app.post("/collections/{collection_id}", response_class=HTMLResponse)
+    async def update_saved_collection(
+        collection_id: int,
+        request: Request,
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        form = await request.form()
+        values = _multi_value_mapping(form.multi_items())
+        secure_form(request, _mapping_value(values, "csrf_token"))
+        try:
+            store.update_collection(
+                collection_id,
+                name=_mapping_value(values, "name"),
+                parent_id=_optional_positive_id(_mapping_value(values, "parent_id")),
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Unable to update the collection."
+            ) from None
+        return RedirectResponse(f"/collections/{collection_id}", status_code=303)
+
+    @app.post("/collections/{collection_id}/criteria")
+    async def update_collection_criteria(
+        collection_id: int,
+        request: Request,
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        form = await request.form()
+        values = _multi_value_mapping(form.multi_items())
+        secure_form(request, _mapping_value(values, "csrf_token"))
+        try:
+            collection = store.get_collection(collection_id)
+            criteria = parse_post_query(values)
+            preserved = {}
+            for value_name, clear_name, criteria_name in (
+                ("q", "clear_search", "text"),
+                ("from", "clear_from", "published_from"),
+                ("to", "clear_to", "published_to"),
+            ):
+                if (
+                    not _mapping_value(values, value_name)
+                    and _mapping_value(values, clear_name) != "on"
+                ):
+                    preserved[criteria_name] = getattr(
+                        collection.criteria, criteria_name
+                    )
+            criteria = replace(criteria, **preserved)
+            store.update_collection(collection_id, criteria=criteria)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Unable to update collection criteria."
+            ) from None
+        return RedirectResponse(f"/collections/{collection_id}", status_code=303)
+
+    @app.post("/collections/{collection_id}/refresh")
+    def refresh_saved_collection(
+        collection_id: int,
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            refresh_collection(store, collection_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=404, detail="Collection not found."
+            ) from None
+        return RedirectResponse(f"/collections/{collection_id}", status_code=303)
+
+    @app.post("/collections/{collection_id}/delete")
+    def delete_saved_collection(
+        collection_id: int,
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            store.delete_collection(collection_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Unable to delete the collection."
+            ) from None
+        return RedirectResponse("/collections", status_code=303)
+
+    @app.post("/collections/{collection_id}/posts/{source_id}/{message_id}/tags")
+    async def collection_post_tag(
+        collection_id: int,
+        source_id: str,
+        message_id: int,
+        request: Request,
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        form = await request.form()
+        values = _multi_value_mapping(form.multi_items())
+        secure_form(request, _mapping_value(values, "csrf_token"))
+        try:
+            store.set_collection_tag(
+                collection_id,
+                source_id,
+                message_id,
+                _mapping_value(values, "name"),
+                _mapping_value(values, "present") == "on",
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Unable to update the collection tag."
+            ) from None
+        return RedirectResponse(f"/collections/{collection_id}", status_code=303)
 
     @app.post("/posts/{source_id}/{message_id}/tag")
     def manual_tag_post(
@@ -1040,19 +1298,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def sources_get(
         request: Request, store: Repository = Depends(authenticated)
     ) -> Response:
-        return content_response(
-            request,
-            templates,
-            "sources.html",
-            {
-                "sources": store.list_sources(),
-                "counts": store.count_posts_by_source(),
-                "inbox_dir": current.inbox_dir,
-                "inbox_imports": store.list_export_imports(),
-                "last_inbox_report": app.state.last_inbox_report,
-                "inbox_import_busy": app.state.inbox_import_busy,
-            },
-        )
+        return sources_response(request, store)
 
     @app.post("/sources/import-inbox")
     def sources_import_inbox(
@@ -1070,6 +1316,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except AccountInUse:
             app.state.inbox_import_busy = True
         return RedirectResponse("/sources#import-inbox", status_code=303)
+
+    @app.post("/sources/delete-preview", response_class=HTMLResponse)
+    def source_delete_preview(
+        request: Request,
+        source_ids: list[str] | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            summaries = preview_source_deletion(store, source_ids or [])
+        except ValueError as error:
+            return sources_response(
+                request, store, deletion_error=str(error), status_code=400
+            )
+        return sources_response(request, store, deletion_preview=summaries)
+
+    @app.post("/sources/delete")
+    def source_delete(
+        request: Request,
+        source_ids: list[str] | None = Form(None),
+        confirm: str | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        if confirm != "on":
+            return sources_response(
+                request,
+                store,
+                deletion_error="Подтвердите необратимое удаление источников.",
+                status_code=400,
+            )
+        try:
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                summaries = preview_source_deletion(store, source_ids or [])
+                delete_sources(store, [summary.source_id for summary in summaries])
+        except AccountInUse:
+            return sources_response(
+                request,
+                store,
+                deletion_error=(
+                    "Импорт из папки выполняется. Дождитесь его завершения и "
+                    "повторите удаление."
+                ),
+                status_code=409,
+            )
+        except ValueError as error:
+            return sources_response(
+                request, store, deletion_error=str(error), status_code=400
+            )
+        return RedirectResponse("/sources", status_code=303)
 
     @app.post("/sources/{source_id}/enabled")
     def source_enabled(
@@ -1137,6 +1435,37 @@ def _tag_catalog_url(
         parameters.append(("rules", "open"))
     target = f"/tags?{urlencode(parameters)}"
     return f"{target}#{anchor}" if anchor else target
+
+
+def _multi_value_mapping(
+    items: Iterable[tuple[str, Any]],
+) -> dict[str, str | tuple[str, ...]]:
+    grouped: dict[str, list[str]] = {}
+    for key, value in items:
+        grouped.setdefault(key, []).append(str(value))
+    return {
+        key: values[0] if len(values) == 1 else tuple(values)
+        for key, values in grouped.items()
+    }
+
+
+def _mapping_value(values: dict[str, str | tuple[str, ...]], name: str) -> str:
+    value = values.get(name, "")
+    if isinstance(value, str):
+        return value
+    return value[-1] if value else ""
+
+
+def _optional_positive_id(value: str) -> int | None:
+    if not value:
+        return None
+    try:
+        identifier = int(value)
+    except ValueError:
+        raise ValueError("The collection identifier is invalid.") from None
+    if identifier < 1:
+        raise ValueError("The collection identifier is invalid.")
+    return identifier
 
 
 def login_response(

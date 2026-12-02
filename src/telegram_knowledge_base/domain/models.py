@@ -95,6 +95,18 @@ class ExportImportRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceDeletionSummary:
+    source_id: str
+    source_title: str
+    post_count: int
+    tag_assignment_count: int
+    bookmark_count: int
+    pin_count: int
+    collection_item_count: int
+    import_count: int
+
+
+@dataclass(frozen=True, slots=True)
 class Tag:
     id: int
     name: str
@@ -214,6 +226,28 @@ class PostQuery:
     bookmarked_only: bool = False
     limit: int = 50
     cursor: str | None = None
+    source_ids: tuple[str, ...] = ()
+    bookmark_state: Literal["all", "bookmarked", "not_bookmarked"] = "all"
+    pin_state: Literal["all", "pinned", "not_pinned"] = "all"
+    collection_tag_keys: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SavedCollection:
+    id: int
+    name: str
+    criteria: PostQuery
+    parent_id: int | None
+    created_at: str
+    refreshed_at: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Pin:
+    source_id: str
+    message_id: int
+    expires_at: str | None
+    created_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +260,8 @@ class PostRecord:
     bookmarked: bool = False
     tag_origins: tuple[EffectiveTag, ...] = ()
     blocked_hashtags: tuple[str, ...] = ()
+    pinned: bool = False
+    collection_tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

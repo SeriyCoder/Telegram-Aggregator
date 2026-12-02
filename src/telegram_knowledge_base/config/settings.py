@@ -12,6 +12,7 @@ class Settings:
     database_path: Path
     collection_limit: int
     page_size: int
+    pin_limit_per_source: int
     web_host: str
     web_port: int
 
@@ -24,12 +25,14 @@ def load_settings() -> Settings:
     data_dir = _data_directory()
     collection_limit = _integer_setting("TKB_COLLECTION_LIMIT", 500, 500)
     page_size = _integer_setting("TKB_PAGE_SIZE", 50, 100)
+    pin_limit_per_source = _integer_setting("TKB_PIN_LIMIT_PER_SOURCE", 10, 500)
 
     return Settings(
         data_dir=data_dir,
         database_path=data_dir / "knowledge.sqlite3",
         collection_limit=collection_limit,
         page_size=page_size,
+        pin_limit_per_source=pin_limit_per_source,
         web_host="127.0.0.1",
         web_port=8765,
     )

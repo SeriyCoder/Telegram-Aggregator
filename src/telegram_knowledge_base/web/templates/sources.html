@@ -2,6 +2,9 @@
 {% block title %}Источники{% endblock %}
 {% block content %}
 <h1>Источники</h1>
+{% if source_deletion_error %}
+<p class="notice error" role="alert">{{ source_deletion_error }}</p>
+{% endif %}
 <section class="panel" id="import-inbox">
   <h2>Папка импорта</h2>
   <p>Положите сюда JSON-экспорты Telegram Desktop или папки экспорта:</p>
@@ -49,12 +52,79 @@
   </ul>
   {% endif %}
 </section>
+{% if source_deletion_preview %}
+{% set totals = namespace(posts=0, assignments=0, bookmarks=0, pins=0, collections=0, imports=0) %}
+<section class="panel source-deletion-confirmation" aria-labelledby="source-deletion-heading">
+  <h2 id="source-deletion-heading">Проверьте удаление</h2>
+  <p class="notice" role="alert">
+    Удаление необратимо: будут удалены публикации и связанные назначения,
+    закладки, закрепления, элементы снимков и история импорта выбранных источников.
+    Глобальные теги и правила, сборники и JSON-файлы останутся.
+  </p>
+  <details class="deletion-help">
+    <summary>Подробнее о последствиях</summary>
+    <p>SHA-256-записи удалятся вместе с источником, поэтому тот же экспорт можно будет импортировать снова. Выбранные источники в критериях сборников сохранятся, чтобы результат не расширился автоматически; после повторного импорта состав обновится только вручную.</p>
+  </details>
+  <div class="deletion-summary-list">
+    {% for item in source_deletion_preview %}
+    {% set totals.posts = totals.posts + item.post_count %}
+    {% set totals.assignments = totals.assignments + item.tag_assignment_count %}
+    {% set totals.bookmarks = totals.bookmarks + item.bookmark_count %}
+    {% set totals.pins = totals.pins + item.pin_count %}
+    {% set totals.collections = totals.collections + item.collection_item_count %}
+    {% set totals.imports = totals.imports + item.import_count %}
+    <article class="deletion-summary">
+      <h3>{{ item.source_title }}</h3>
+      <dl class="deletion-counts">
+        <div><dt>Публикации</dt><dd>{{ item.post_count }}</dd></div>
+        <div><dt>Назначения тегов</dt><dd>{{ item.tag_assignment_count }}</dd></div>
+        <div><dt>Закладки</dt><dd>{{ item.bookmark_count }}</dd></div>
+        <div><dt>Закрепления</dt><dd>{{ item.pin_count }}</dd></div>
+        <div><dt>Элементы сборников</dt><dd>{{ item.collection_item_count }}</dd></div>
+        <div><dt>Записи импорта</dt><dd>{{ item.import_count }}</dd></div>
+      </dl>
+    </article>
+    {% endfor %}
+  </div>
+  <section class="deletion-total" aria-label="Суммарные последствия">
+    <h3>Итого</h3>
+    <dl class="deletion-counts">
+      <div><dt>Публикации</dt><dd>{{ totals.posts }}</dd></div>
+      <div><dt>Назначения тегов</dt><dd>{{ totals.assignments }}</dd></div>
+      <div><dt>Закладки</dt><dd>{{ totals.bookmarks }}</dd></div>
+      <div><dt>Закрепления</dt><dd>{{ totals.pins }}</dd></div>
+      <div><dt>Элементы сборников</dt><dd>{{ totals.collections }}</dd></div>
+      <div><dt>Записи импорта</dt><dd>{{ totals.imports }}</dd></div>
+    </dl>
+  </section>
+  <form method="post" action="/sources/delete">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% for item in source_deletion_preview %}
+    <input type="hidden" name="source_ids" value="{{ item.source_id }}">
+    {% endfor %}
+    <label class="source-delete-confirm">
+      <input type="checkbox" name="confirm" value="on" required>
+      Я понимаю, что это действие нельзя отменить
+    </label>
+    <button class="danger" type="submit">Удалить выбранные источники и связанные данные</button>
+    <a class="button secondary" href="/sources">Отмена</a>
+  </form>
+</section>
+{% endif %}
+<form id="source-delete-form" method="post" action="/sources/delete-preview" class="source-selection">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button class="danger" type="submit" {% if not sources %}disabled{% endif %}>Предварительный просмотр удаления</button>
+</form>
 <section class="card-grid">
   {% for source in sources %}
   <article class="panel">
     <h2>{{ source.title }}</h2>
     <p>{{ counts.get(source.telegram_id, 0) }} публикаций</p>
     <p class="muted">{{ source.telegram_id }}</p>
+    <label class="source-delete-check">
+      <input type="checkbox" name="source_ids" value="{{ source.telegram_id }}" form="source-delete-form">
+      Выбрать для удаления
+    </label>
     <form method="post" action="/sources/{{ source.telegram_id }}/enabled">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" name="enabled" value="{% if not source.enabled %}on{% endif %}">

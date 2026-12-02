@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% from "collection_forms.html" import criteria_fields %}
+{% block title %}Сборники{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <p class="eyebrow">Локальные подборки</p>
+    <h1>Сборники</h1>
+  </div>
+</section>
+<details class="help-panel compact-help">
+  <summary>Как устроены сборники?</summary>
+  <p>Сборник хранит критерии и ссылки на совпавшие публикации, а не копии текста. После создания или изменения критериев нажмите «Обновить состав»: новые импорты появятся только после этого. Обновление заменяет снимок атомарно. Удаление сборника не удаляет публикации, глобальные закладки или теги источников.</p>
+</details>
+<section class="panel collection-create">
+  <h2>Создать сборник</h2>
+  <form method="post" action="/collections">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Название
+      <input name="name" maxlength="100" required>
+    </label>
+    <label>Уточнить родительский сборник (необязательно)
+      <select name="parent_id">
+        <option value="">Без родителя</option>
+        {% for collection in collections %}
+        <option value="{{ collection.id }}">{{ collection.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {{ criteria_fields(sources) }}
+    <button type="submit">Создать</button>
+  </form>
+</section>
+<section class="collection-list" aria-label="Сохранённые сборники">
+  <h2>Сохранённые сборники</h2>
+  {% for collection in collections %}
+  <article class="panel collection-card">
+    <h3><a href="/collections/{{ collection.id }}">{{ collection.name }}</a></h3>
+    {% if collection.parent_id %}
+    <p class="muted">Дочерний сборник: ограничения родителя сохраняются.</p>
+    {% endif %}
+    <p class="muted">
+      {% if collection.refreshed_at %}
+      Последнее обновление: {{ collection.refreshed_at }}
+      {% else %}
+      Состав ещё не рассчитан.
+      {% endif %}
+    </p>
+  </article>
+  {% else %}
+  <p class="empty">Сборников пока нет. Создайте первую подборку.</p>
+  {% endfor %}
+</section>
+{% endblock %}

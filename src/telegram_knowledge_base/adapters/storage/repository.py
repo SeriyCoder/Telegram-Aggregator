@@ -1,8 +1,9 @@
 import json
 import re
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, cast
@@ -19,12 +20,15 @@ from telegram_knowledge_base.domain.filtering import (
 from telegram_knowledge_base.domain.models import (
     ExportImportRecord,
     FilterRule,
+    Pin,
     Post,
     PostPage,
     PostQuery,
     PostRecord,
     Progress,
+    SavedCollection,
     Source,
+    SourceDeletionSummary,
     Tag,
     TagCatalogEntry,
     TagEvidenceItem,
@@ -84,6 +88,61 @@ class Repository:
             Source(row[0], row[1], row[2] or "", True, True, bool(row[3]))
             for row in rows
         ]
+
+    def preview_source_deletion(
+        self, source_ids: Sequence[str]
+    ) -> tuple[SourceDeletionSummary, ...]:
+        selected_ids = _normalize_source_selection(source_ids)
+        placeholders = ", ".join("?" for _ in selected_ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT sources.telegram_id, sources.title, "
+                "(SELECT COUNT(*) FROM posts "
+                "WHERE posts.source_id = sources.id), "
+                "(SELECT COUNT(*) FROM tag_assignments "
+                "WHERE tag_assignments.source_id = sources.id), "
+                "(SELECT COUNT(*) FROM bookmarks "
+                "WHERE bookmarks.source_id = sources.id), "
+                "(SELECT COUNT(*) FROM pins WHERE pins.source_id = sources.id), "
+                "(SELECT COUNT(*) FROM saved_collection_items "
+                "WHERE saved_collection_items.source_id = sources.id), "
+                "(SELECT COUNT(*) FROM export_imports "
+                "WHERE export_imports.source_telegram_id = sources.telegram_id) "
+                f"FROM sources WHERE sources.telegram_id IN ({placeholders})",
+                selected_ids,
+            ).fetchall()
+        by_source = {str(row[0]): row for row in rows}
+        if len(by_source) != len(selected_ids):
+            raise ValueError("Один или несколько выбранных источников не найдены.")
+        return tuple(
+            SourceDeletionSummary(
+                source_id=source_id,
+                source_title=str(by_source[source_id][1] or ""),
+                post_count=int(by_source[source_id][2]),
+                tag_assignment_count=int(by_source[source_id][3]),
+                bookmark_count=int(by_source[source_id][4]),
+                pin_count=int(by_source[source_id][5]),
+                collection_item_count=int(by_source[source_id][6]),
+                import_count=int(by_source[source_id][7]),
+            )
+            for source_id in selected_ids
+        )
+
+    def delete_sources(self, source_ids: Sequence[str]) -> None:
+        selected_ids = _normalize_source_selection(source_ids)
+        placeholders = ", ".join("?" for _ in selected_ids)
+        with self._connection() as connection, connection:
+            rows = connection.execute(
+                "SELECT telegram_id FROM sources "
+                f"WHERE telegram_id IN ({placeholders})",
+                selected_ids,
+            ).fetchall()
+            if len(rows) != len(selected_ids):
+                raise ValueError("Один или несколько выбранных источников не найдены.")
+            connection.executemany(
+                "DELETE FROM sources WHERE telegram_id = ?",
+                ((source_id,) for source_id in selected_ids),
+            )
 
     def is_enabled(self, source_id: str) -> bool:
         with self._connection() as connection:
@@ -806,35 +865,368 @@ class Repository:
                     (post_id, message_id),
                 )
 
-    def query_posts(self, query: PostQuery) -> PostPage:
+    def create_collection(
+        self, name: str, criteria: PostQuery, parent_id: int | None = None
+    ) -> SavedCollection:
+        normalized_name = name.strip()
+        if not normalized_name or len(normalized_name) > 100:
+            raise ValueError("The collection name is invalid.")
+        criteria = validate_query(criteria)
+        now = _utc_now()
+        with self._connection() as connection, connection:
+            if parent_id is not None:
+                self._get_collection(connection, parent_id)
+            cursor = connection.execute(
+                "INSERT INTO saved_collections "
+                "(name, criteria_json, parent_id, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    normalized_name,
+                    _serialize_query(criteria),
+                    parent_id,
+                    now,
+                    now,
+                ),
+            )
+            collection_id = self._insert_id(cursor)
+            return self._get_collection(connection, collection_id)
+
+    def get_collection(self, collection_id: int) -> SavedCollection:
+        with self._connection() as connection:
+            return self._get_collection(connection, collection_id)
+
+    def list_collections(self) -> list[SavedCollection]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, name, criteria_json, parent_id, created_at, refreshed_at "
+                "FROM saved_collections ORDER BY name COLLATE NOCASE, id"
+            ).fetchall()
+        return [_saved_collection(row) for row in rows]
+
+    def update_collection(
+        self,
+        collection_id: int,
+        *,
+        name: str | None = None,
+        criteria: PostQuery | None = None,
+        parent_id: int | None | object = ...,
+    ) -> SavedCollection:
+        with self._connection() as connection, connection:
+            current = self._get_collection(connection, collection_id)
+            selected_name = current.name if name is None else name.strip()
+            if not selected_name or len(selected_name) > 100:
+                raise ValueError("The collection name is invalid.")
+            selected_criteria = (
+                current.criteria if criteria is None else validate_query(criteria)
+            )
+            selected_parent = (
+                current.parent_id if parent_id is ... else cast(int | None, parent_id)
+            )
+            self._validate_collection_parent(connection, collection_id, selected_parent)
+            connection.execute(
+                "UPDATE saved_collections SET name = ?, criteria_json = ?, "
+                "parent_id = ?, updated_at = ? WHERE id = ?",
+                (
+                    selected_name,
+                    _serialize_query(selected_criteria),
+                    selected_parent,
+                    _utc_now(),
+                    collection_id,
+                ),
+            )
+            return self._get_collection(connection, collection_id)
+
+    def set_collection_parent(
+        self, collection_id: int, parent_id: int | None
+    ) -> SavedCollection:
+        return self.update_collection(collection_id, parent_id=parent_id)
+
+    def delete_collection(self, collection_id: int) -> None:
+        with self._connection() as connection, connection:
+            if connection.execute(
+                "SELECT 1 FROM saved_collections WHERE parent_id = ? LIMIT 1",
+                (collection_id,),
+            ).fetchone():
+                raise ValueError("A collection with children cannot be deleted.")
+            cursor = connection.execute(
+                "DELETE FROM saved_collections WHERE id = ?", (collection_id,)
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("The selected collection does not exist.")
+
+    def refresh_collection(self, collection_id: int) -> None:
+        collection = self.get_collection(collection_id)
+        pairs: list[tuple[int, int]] = []
+        with self._connection() as connection:
+            source_ids = {
+                str(telegram_id): int(source_db_id)
+                for source_db_id, telegram_id in connection.execute(
+                    "SELECT id, telegram_id FROM sources"
+                ).fetchall()
+            }
+        cursor = None
+        while True:
+            page = self.query_posts(
+                validate_query(replace(collection.criteria, limit=500, cursor=cursor)),
+                collection_id=collection_id,
+                apply_global_filters=True,
+            )
+            pairs.extend(
+                (
+                    source_ids[record.source_id],
+                    record.post.message_id,
+                )
+                for record in page.items
+            )
+            if page.next_cursor is None:
+                break
+            cursor = page.next_cursor
+
+        if collection.parent_id is not None:
+            parent_pairs = self._current_collection_pairs(collection.parent_id)
+            pairs = [pair for pair in pairs if pair in parent_pairs]
+
+        now = _utc_now()
+        with self._connection() as connection, connection:
+            self._get_collection(connection, collection_id)
+            connection.execute(
+                "DELETE FROM saved_collection_items WHERE collection_id = ?",
+                (collection_id,),
+            )
+            connection.executemany(
+                "INSERT INTO saved_collection_items "
+                "(collection_id, source_id, message_id) VALUES (?, ?, ?)",
+                [
+                    (collection_id, source_id, message_id)
+                    for source_id, message_id in pairs
+                ],
+            )
+            connection.execute(
+                "UPDATE saved_collections SET refreshed_at = ?, updated_at = ? "
+                "WHERE id = ?",
+                (now, now, collection_id),
+            )
+
+    def query_collection(
+        self, collection_id: int, query: PostQuery | None = None
+    ) -> PostPage:
+        self.get_collection(collection_id)
+        return self.query_posts(
+            query or PostQuery(),
+            collection_id=collection_id,
+            snapshot_only=True,
+            apply_global_filters=False,
+        )
+
+    def set_collection_tag(
+        self,
+        collection_id: int,
+        source_id: str,
+        message_id: int,
+        name: str,
+        present: bool,
+    ) -> None:
+        key = normalize_tag_key(name)
+        normalized_name = " ".join(name.split())
+        with self._connection() as connection, connection:
+            self._get_collection(connection, collection_id)
+            post_id = self._post_source_key(connection, source_id, message_id)
+            if post_id is None:
+                raise ValueError("The selected post does not exist.")
+            if present:
+                connection.execute(
+                    "INSERT OR IGNORE INTO collection_tags "
+                    "(collection_id, name, key) VALUES (?, ?, ?)",
+                    (collection_id, normalized_name, key),
+                )
+                tag_id_row = connection.execute(
+                    "SELECT id FROM collection_tags "
+                    "WHERE collection_id = ? AND key = ?",
+                    (collection_id, key),
+                ).fetchone()
+                if tag_id_row is None:
+                    raise sqlite3.DatabaseError("The collection tag is unavailable.")
+                connection.execute(
+                    "INSERT OR IGNORE INTO collection_tag_assignments "
+                    "(collection_id, tag_id, source_id, message_id) "
+                    "VALUES (?, ?, ?, ?)",
+                    (collection_id, int(tag_id_row[0]), post_id, message_id),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM collection_tag_assignments "
+                    "WHERE collection_id = ? AND source_id = ? AND message_id = ? "
+                    "AND tag_id IN (SELECT id FROM collection_tags "
+                    "WHERE collection_id = ? AND key = ?)",
+                    (collection_id, post_id, message_id, collection_id, key),
+                )
+
+    def list_collection_tags(
+        self, collection_id: int, source_id: str, message_id: int
+    ) -> tuple[str, ...]:
+        with self._connection() as connection:
+            source_row = connection.execute(
+                "SELECT id FROM sources WHERE telegram_id = ?", (source_id,)
+            ).fetchone()
+            if source_row is None:
+                return ()
+            rows = connection.execute(
+                "SELECT tags.name FROM collection_tag_assignments assignments "
+                "JOIN collection_tags tags ON tags.id = assignments.tag_id "
+                "WHERE assignments.collection_id = ? "
+                "AND assignments.source_id = ? AND assignments.message_id = ? "
+                "ORDER BY tags.key, tags.id",
+                (collection_id, int(source_row[0]), message_id),
+            ).fetchall()
+        return tuple(str(row[0]) for row in rows)
+
+    def set_pin(
+        self,
+        source_id: str,
+        message_id: int,
+        *,
+        expires_at: str | None,
+        limit_per_source: int,
+        now: str | None = None,
+    ) -> None:
+        if not 1 <= limit_per_source <= 500:
+            raise ValueError("The pin limit is invalid.")
+        current_time = _normalize_utc_timestamp(now or _utc_now())
+        expiry = (
+            _normalize_utc_timestamp(expires_at) if expires_at is not None else None
+        )
+        with self._connection() as connection, connection:
+            source_db_id = self._post_source_key(connection, source_id, message_id)
+            if source_db_id is None:
+                raise ValueError("The selected post does not exist.")
+            active_count = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM pins WHERE source_id = ? "
+                    "AND (expires_at IS NULL OR expires_at > ?) "
+                    "AND message_id != ?",
+                    (source_db_id, current_time, message_id),
+                ).fetchone()[0]
+            )
+            requested_pin_is_active = expiry is None or expiry > current_time
+            if requested_pin_is_active and active_count >= limit_per_source:
+                raise ValueError("The pin limit for this source has been reached.")
+            connection.execute(
+                "INSERT INTO pins (source_id, message_id, expires_at, created_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (source_id, message_id) DO UPDATE SET "
+                "expires_at = excluded.expires_at",
+                (source_db_id, message_id, expiry, current_time),
+            )
+
+    def remove_pin(self, source_id: str, message_id: int) -> None:
+        with self._connection() as connection, connection:
+            source = connection.execute(
+                "SELECT id FROM sources WHERE telegram_id = ?", (source_id,)
+            ).fetchone()
+            if source is not None:
+                connection.execute(
+                    "DELETE FROM pins WHERE source_id = ? AND message_id = ?",
+                    (int(source[0]), message_id),
+                )
+
+    def list_pins(self, *, now: str | None = None) -> list[Pin]:
+        current_time = _normalize_utc_timestamp(now or _utc_now())
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT sources.telegram_id, pins.message_id, pins.expires_at, "
+                "pins.created_at FROM pins JOIN sources ON sources.id = pins.source_id "
+                "WHERE pins.expires_at IS NULL OR pins.expires_at > ? "
+                "ORDER BY sources.telegram_id, pins.message_id",
+                (current_time,),
+            ).fetchall()
+        return [Pin(str(row[0]), int(row[1]), row[2], str(row[3])) for row in rows]
+
+    def query_posts(
+        self,
+        query: PostQuery,
+        *,
+        collection_id: int | None = None,
+        snapshot_only: bool = False,
+        apply_global_filters: bool = True,
+    ) -> PostPage:
         query = validate_query(query)
-        tokens = parse_search_tokens(query.text)
+        if query.collection_tag_keys and collection_id is None:
+            raise ValueError("Collection tags require a collection context.")
+        if snapshot_only and collection_id is None:
+            raise ValueError("A collection is required for snapshot filtering.")
+
+        now = _utc_now()
         conditions: list[str] = []
-        parameters: list[object] = []
+        where_parameters: list[object] = []
+        tokens = parse_search_tokens(query.text)
         if tokens:
             conditions.append(
                 "posts.rowid IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?)"
             )
-            parameters.append(" AND ".join(f'"{token}"' for token in tokens))
+            where_parameters.append(" AND ".join(f'"{token}"' for token in tokens))
         if query.source_id is not None:
             conditions.append("sources.telegram_id = ?")
-            parameters.append(query.source_id)
+            where_parameters.append(query.source_id)
+        if query.source_ids:
+            placeholders = ", ".join("?" for _ in query.source_ids)
+            conditions.append(f"sources.telegram_id IN ({placeholders})")
+            where_parameters.extend(query.source_ids)
         if query.published_from is not None:
             conditions.append("posts.published_at >= ?")
-            parameters.append(query.published_from)
+            where_parameters.append(query.published_from)
         if query.published_to is not None:
             conditions.append("posts.published_at <= ?")
-            parameters.append(query.published_to)
+            where_parameters.append(query.published_to)
+
+        cte = ""
+        membership_join = ""
+        if snapshot_only:
+            cte = (
+                "WITH RECURSIVE collection_ancestors(id, parent_id) AS ("
+                "SELECT id, parent_id FROM saved_collections WHERE id = ? "
+                "UNION ALL SELECT parent.id, parent.parent_id "
+                "FROM saved_collections parent "
+                "JOIN collection_ancestors child ON child.parent_id = parent.id) "
+            )
+            membership_join = (
+                " JOIN saved_collection_items snapshot_items "
+                "ON snapshot_items.source_id = posts.source_id "
+                "AND snapshot_items.message_id = posts.message_id "
+                "AND snapshot_items.collection_id = ?"
+            )
+            conditions.append(
+                "NOT EXISTS (SELECT 1 FROM collection_ancestors ancestor "
+                "WHERE ancestor.id != ? AND NOT EXISTS ("
+                "SELECT 1 FROM saved_collection_items parent_item "
+                "WHERE parent_item.collection_id = ancestor.id "
+                "AND parent_item.source_id = posts.source_id "
+                "AND parent_item.message_id = posts.message_id))"
+            )
+            where_parameters.append(collection_id)
+
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         sql = (
-            "SELECT posts.rowid, posts.source_id, sources.telegram_id, "
+            f"{cte}SELECT posts.rowid, posts.source_id, sources.telegram_id, "
             "sources.title, posts.message_id, posts.text, posts.published_at, "
             "EXISTS (SELECT 1 FROM bookmarks "
             "WHERE bookmarks.source_id = posts.source_id "
-            "AND bookmarks.message_id = posts.message_id) "
-            "FROM posts JOIN sources ON sources.id = posts.source_id"
-            f"{where}"
+            "AND bookmarks.message_id = posts.message_id), "
+            "CASE WHEN pins.source_id IS NOT NULL AND "
+            "(pins.expires_at IS NULL OR pins.expires_at > ?) "
+            "THEN 1 ELSE 0 END, pins.expires_at "
+            "FROM posts JOIN sources ON sources.id = posts.source_id "
+            "LEFT JOIN pins ON pins.source_id = posts.source_id "
+            "AND pins.message_id = posts.message_id"
+            f"{membership_join}{where}"
         )
+        parameters: list[object] = []
+        if snapshot_only:
+            parameters.append(collection_id)
+        parameters.append(now)
+        if snapshot_only:
+            parameters.append(collection_id)
+        parameters.extend(where_parameters)
+
         with self._connection() as connection:
             rows = connection.execute(sql, parameters).fetchall()
             tag_rows = connection.execute(
@@ -857,6 +1249,17 @@ class Repository:
             hashtag_block_rows = connection.execute(
                 "SELECT source_id, message_id, normalized_hashtag FROM hashtag_blocks"
             ).fetchall()
+            collection_tag_rows = (
+                connection.execute(
+                    "SELECT assignments.source_id, assignments.message_id, tags.name, "
+                    "tags.key FROM collection_tag_assignments assignments "
+                    "JOIN collection_tags tags ON tags.id = assignments.tag_id "
+                    "WHERE assignments.collection_id = ?",
+                    (collection_id,),
+                ).fetchall()
+                if collection_id is not None
+                else []
+            )
         tags = {row[0]: Tag(row[0], row[1], row[2], row[3]) for row in tag_rows}
         automatic_rules: dict[int, list[str]] = {}
         for tag_id, phrase in rule_rows:
@@ -871,6 +1274,11 @@ class Repository:
             blocked_hashtags.setdefault(
                 (int(source_db_id), int(message_id)), []
             ).append(str(normalized_hashtag))
+        collection_tags: dict[tuple[int, int], list[tuple[str, str]]] = {}
+        for source_db_id, message_id, name, key in collection_tag_rows:
+            collection_tags.setdefault((int(source_db_id), int(message_id)), []).append(
+                (str(key), str(name))
+            )
         for source_db_id, message_id, tag_id, origin, confidence in assignment_rows:
             source_key = int(source_db_id)
             post_key = int(message_id)
@@ -894,17 +1302,30 @@ class Repository:
                     float(confidence) if confidence is not None else None,
                 )
             )
-        include_phrases = [
-            phrase.casefold() for kind, phrase in filter_rows if kind == "include"
-        ]
-        exclude_phrases = [
-            phrase.casefold() for kind, phrase in filter_rows if kind == "exclude"
-        ]
+        include_phrases = (
+            [phrase.casefold() for kind, phrase in filter_rows if kind == "include"]
+            if apply_global_filters
+            else []
+        )
+        exclude_phrases = (
+            [phrase.casefold() for kind, phrase in filter_rows if kind == "exclude"]
+            if apply_global_filters
+            else []
+        )
         records: list[PostRecord] = []
         for row in rows:
-            _, source_db_id, telegram_id, title, message_id, text, published, marked = (
-                row
-            )
+            (
+                _,
+                source_db_id,
+                telegram_id,
+                title,
+                message_id,
+                text,
+                published,
+                marked,
+                pinned,
+                pin_expiration,
+            ) = row
             folded_text = text.casefold()
             if include_phrases and not any(
                 phrase in folded_text for phrase in include_phrases
@@ -943,7 +1364,25 @@ class Repository:
                 len(record_tags), query.tag_count
             ):
                 continue
-            if query.bookmarked_only and not marked:
+            if query.collection_tag_keys:
+                assigned_collection_tags = collection_tags.get(
+                    (int(source_db_id), int(message_id)), []
+                )
+                if not any(
+                    key in query.collection_tag_keys
+                    for key, _ in assigned_collection_tags
+                ):
+                    continue
+            if (
+                query.bookmark_state == "bookmarked" or query.bookmarked_only
+            ) and not marked:
+                continue
+            if query.bookmark_state == "not_bookmarked" and marked:
+                continue
+            active_pin = bool(pinned)
+            if query.pin_state == "pinned" and not active_pin:
+                continue
+            if query.pin_state == "not_pinned" and active_pin:
                 continue
             records.append(
                 PostRecord(
@@ -955,6 +1394,15 @@ class Repository:
                     bool(marked),
                     effective_tags,
                     tuple(sorted(blocked_hashtags.get((source_db_id, message_id), ()))),
+                    active_pin,
+                    tuple(
+                        name
+                        for _, name in sorted(
+                            collection_tags.get(
+                                (int(source_db_id), int(message_id)), []
+                            )
+                        )
+                    ),
                 )
             )
         records.sort(key=lambda record: (record.source_id, record.post.message_id))
@@ -2320,6 +2768,57 @@ class Repository:
             raise sqlite3.DatabaseError("Could not read the created record identifier.")
         return cursor.lastrowid
 
+    def _get_collection(
+        self, connection: sqlite3.Connection, collection_id: int
+    ) -> SavedCollection:
+        row = connection.execute(
+            "SELECT id, name, criteria_json, parent_id, created_at, refreshed_at "
+            "FROM saved_collections WHERE id = ?",
+            (collection_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("The selected collection does not exist.")
+        return _saved_collection(row)
+
+    def _validate_collection_parent(
+        self,
+        connection: sqlite3.Connection,
+        collection_id: int,
+        parent_id: int | None,
+    ) -> None:
+        if parent_id is None:
+            return
+        if parent_id == collection_id:
+            raise ValueError("A collection cannot be its own parent.")
+        self._get_collection(connection, parent_id)
+        ancestor_id: int | None = parent_id
+        while ancestor_id is not None:
+            if ancestor_id == collection_id:
+                raise ValueError("A collection hierarchy cannot contain a cycle.")
+            ancestor_id = self._get_collection(connection, ancestor_id).parent_id
+
+    def _current_collection_pairs(self, collection_id: int) -> set[tuple[int, int]]:
+        with self._connection() as connection:
+            self._get_collection(connection, collection_id)
+            rows = connection.execute(
+                "WITH RECURSIVE collection_ancestors(id, parent_id) AS ("
+                "SELECT id, parent_id FROM saved_collections WHERE id = ? "
+                "UNION ALL SELECT parent.id, parent.parent_id "
+                "FROM saved_collections parent "
+                "JOIN collection_ancestors child ON child.parent_id = parent.id) "
+                "SELECT item.source_id, item.message_id "
+                "FROM saved_collection_items item "
+                "WHERE item.collection_id = ? AND NOT EXISTS ("
+                "SELECT 1 FROM collection_ancestors ancestor "
+                "WHERE ancestor.id != ? AND NOT EXISTS ("
+                "SELECT 1 FROM saved_collection_items parent_item "
+                "WHERE parent_item.collection_id = ancestor.id "
+                "AND parent_item.source_id = item.source_id "
+                "AND parent_item.message_id = item.message_id))",
+                (collection_id, collection_id, collection_id),
+            ).fetchall()
+        return {(int(source_id), int(message_id)) for source_id, message_id in rows}
+
     @staticmethod
     def _post_source_key(
         connection: sqlite3.Connection, source_id: str, message_id: int
@@ -2346,6 +2845,53 @@ def _matches_tag_count(count: int, bucket: str) -> bool:
     if bucket == "2":
         return count == 2
     return count >= 3
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _normalize_utc_timestamp(value: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("The timestamp is invalid.") from None
+    if parsed.tzinfo is None:
+        raise ValueError("The timestamp must include a timezone.")
+    return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _serialize_query(query: PostQuery) -> str:
+    return json.dumps(asdict(query), ensure_ascii=False, separators=(",", ":"))
+
+
+def _normalize_source_selection(source_ids: Sequence[str]) -> tuple[str, ...]:
+    if not source_ids or any(not source_id.strip() for source_id in source_ids):
+        raise ValueError("Выберите хотя бы один корректный источник.")
+    return tuple(dict.fromkeys(source_id.strip() for source_id in source_ids))
+
+
+def _saved_collection(row: tuple[object, ...]) -> SavedCollection:
+    try:
+        data = json.loads(str(row[2]))
+        if not isinstance(data, dict):
+            raise ValueError
+        for field in ("tag_keys", "source_ids", "collection_tag_keys"):
+            if isinstance(data.get(field), list):
+                data[field] = tuple(data[field])
+        criteria = validate_query(PostQuery(**data))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        raise sqlite3.DatabaseError(
+            "A saved collection has invalid criteria."
+        ) from None
+    return SavedCollection(
+        cast(int, row[0]),
+        cast(str, row[1]),
+        criteria,
+        cast(int, row[3]) if row[3] is not None else None,
+        cast(str, row[4]),
+        cast(str, row[5]) if row[5] is not None else None,
+    )
 
 
 def _literal_spans(

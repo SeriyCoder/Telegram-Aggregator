@@ -19,6 +19,8 @@ CONTENT_ROUTES = [
     "/tag-suggestions/1/evidence",
     "/filters",
     "/sources",
+    "/collections",
+    "/collections/1",
 ]
 
 
@@ -221,6 +223,119 @@ def test_authenticated_import_inbox_action_redirects_without_post_text(
     assert "Plain synthetic post" not in refreshed.text
 
 
+def test_source_deletion_preview_is_read_only_and_shows_impact(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    repository = Repository(web_database)
+    marker = "synthetic-source-deletion-private-post"
+    repository.save_import(
+        Source("1001", None, "Synthetic Channel", True, True),
+        [Post(9001, marker, "2026-01-01T00:00:00Z")],
+    )
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    page = client.get("/sources")
+
+    response = client.post(
+        "/sources/delete-preview",
+        data={"source_ids": ["1001"], "csrf_token": csrf_token(page.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 200
+    assert "Synthetic Channel" in response.text
+    assert "публикаций" in response.text
+    assert marker not in response.text
+    assert repository.list_posts("1001")
+
+
+def test_confirmed_source_deletion_removes_only_selected_source(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    before = {source.telegram_id for source in repository.list_sources()}
+    page = client.get("/sources")
+    selected_sources = ["1001", "1002"]
+    preview = client.post(
+        "/sources/delete-preview",
+        data={
+            "source_ids": selected_sources,
+            "csrf_token": csrf_token(page.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert preview.status_code == 200
+
+    response = client.post(
+        "/sources/delete",
+        data={
+            "source_ids": selected_sources,
+            "confirm": "on",
+            "csrf_token": csrf_token(preview.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sources"
+    assert {source.telegram_id for source in repository.list_sources()} == before - set(
+        selected_sources
+    )
+
+
+def test_source_deletion_requires_explicit_server_confirmation(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    repository = Repository(web_database)
+    before = {source.telegram_id for source in repository.list_sources()}
+    page = client.get("/sources")
+
+    response = client.post(
+        "/sources/delete",
+        data={"source_ids": ["1001"], "csrf_token": csrf_token(page.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 400
+    assert "Подтвердите необратимое удаление" in response.text
+    assert {source.telegram_id for source in repository.list_sources()} == before
+
+
 def test_bookmark_toggle_changes_the_bookmarked_feed(client: TestClient) -> None:
     setup = client.get("/setup")
     client.post(
@@ -241,9 +356,133 @@ def test_bookmark_toggle_changes_the_bookmarked_feed(client: TestClient) -> None
         headers={"Origin": "http://127.0.0.1:8765"},
     )
     assert result.status_code in {302, 303}
-    bookmarked = client.get("/?bookmarked=on")
+    bookmarked = client.get("/?bookmark_state=bookmarked")
     assert "Python новости" in bookmarked.text
     assert "Экономика" not in bookmarked.text
+    not_bookmarked = client.get("/?bookmark_state=not_bookmarked")
+    assert "Python новости" not in not_bookmarked.text
+    assert "Экономика" in not_bookmarked.text
+    all_posts = client.get("/?bookmark_state=all")
+    assert "Python новости" in all_posts.text
+    assert "Экономика" in all_posts.text
+
+
+def test_pin_toggle_changes_the_pinned_feed(client: TestClient) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    feed = client.get("/")
+    response = client.post(
+        "/posts/1001/1/pin",
+        data={"present": "on", "csrf_token": csrf_token(feed.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    pinned = client.get("/?pin_state=pinned")
+    assert "Python новости" in pinned.text
+    assert "Экономика" not in pinned.text
+
+    response = client.post(
+        "/posts/1001/1/pin",
+        data={"present": "off", "csrf_token": csrf_token(pinned.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert response.status_code == 303
+    assert "Python новости" not in client.get("/?pin_state=pinned").text
+
+
+def test_collection_snapshot_changes_only_after_manual_refresh(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    collection_page = client.get("/collections")
+    assert collection_page.status_code == 200
+    token = csrf_token(collection_page.text)
+    created = client.post(
+        "/collections",
+        data={
+            "name": "Needle",
+            "sources": "1001",
+            "q": "synthetic-refresh-marker",
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert created.status_code == 303
+    collection_url = created.headers["location"]
+    collection = client.get(collection_url)
+    assert collection.status_code == 200
+    assert "synthetic-refresh-marker" not in collection.text
+    criteria_update = client.post(
+        f"{collection_url}/criteria",
+        data={
+            "q": "",
+            "sources": "1001",
+            "tags": "",
+            "collection_tags": "",
+            "tag_count": "",
+            "bookmark_state": "all",
+            "pin_state": "all",
+            "csrf_token": csrf_token(collection.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert criteria_update.status_code == 303
+    saved = Repository(web_database).get_collection(1)
+    assert saved.criteria.text == "synthetic-refresh-marker"
+    assert saved.criteria.source_ids == ("1001",)
+
+    Repository(web_database).save_import(
+        Source("1001", None, "Synthetic", True, True),
+        [Post(987654, "synthetic-refresh-marker", "2026-01-05T00:00:00Z")],
+    )
+    assert "synthetic-refresh-marker" not in client.get(collection_url).text
+
+    refreshed = client.get(collection_url)
+    refresh = client.post(
+        f"{collection_url}/refresh",
+        data={"csrf_token": csrf_token(refreshed.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert refresh.status_code == 303
+    refreshed_page = client.get(collection_url)
+    assert "synthetic-refresh-marker" in refreshed_page.text
+    assert f'value="{collection_url}"' in refreshed_page.text
+    pin = client.post(
+        "/posts/1001/987654/pin",
+        data={
+            "present": "on",
+            "return_to": collection_url,
+            "csrf_token": csrf_token(refreshed_page.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert pin.status_code == 303
+    assert pin.headers["location"] == collection_url
 
 
 def test_tag_and_rule_forms_update_visible_feed(client: TestClient) -> None:

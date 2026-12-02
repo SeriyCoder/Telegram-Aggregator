@@ -8,7 +8,9 @@ from telegram_knowledge_base.domain.models import (
     PostPage,
     PostQuery,
     Progress,
+    SavedCollection,
     Source,
+    SourceDeletionSummary,
     Tag,
     TagCatalogEntry,
     TagEvidencePage,
@@ -64,6 +66,14 @@ class SourceResolver(Protocol):
 
 class SourceStore(Protocol):
     def save_source(self, source: Source) -> None: ...
+
+
+class SourceDeletionStore(Protocol):
+    def preview_source_deletion(
+        self, source_ids: tuple[str, ...]
+    ) -> tuple[SourceDeletionSummary, ...]: ...
+
+    def delete_sources(self, source_ids: tuple[str, ...]) -> None: ...
 
 
 class History(Protocol):
@@ -171,6 +181,54 @@ class KnowledgeStore(Protocol):
     ) -> int: ...
 
     def delete_tag_example(self, example_id: int) -> None: ...
+
+
+class CollectionStore(Protocol):
+    def create_collection(
+        self, name: str, criteria: PostQuery, parent_id: int | None
+    ) -> SavedCollection: ...
+
+    def refresh_collection(self, collection_id: int) -> None: ...
+
+    def list_collections(self) -> list[SavedCollection]: ...
+
+    def get_collection(self, collection_id: int) -> SavedCollection: ...
+
+    def query_collection(
+        self, collection_id: int, query: PostQuery | None = None
+    ) -> PostPage: ...
+
+    def update_collection(
+        self,
+        collection_id: int,
+        *,
+        name: str | None = None,
+        criteria: PostQuery | None = None,
+        parent_id: int | None | object = ...,
+    ) -> SavedCollection: ...
+
+    def delete_collection(self, collection_id: int) -> None: ...
+
+    def set_collection_tag(
+        self,
+        collection_id: int,
+        source_id: str,
+        message_id: int,
+        name: str,
+        present: bool,
+    ) -> None: ...
+
+    def set_pin(
+        self,
+        source_id: str,
+        message_id: int,
+        *,
+        expires_at: str | None,
+        limit_per_source: int,
+        now: str | None = None,
+    ) -> None: ...
+
+    def remove_pin(self, source_id: str, message_id: int) -> None: ...
 
 
 class TaggingStore(Protocol):

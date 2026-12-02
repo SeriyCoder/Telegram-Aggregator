@@ -37,9 +37,19 @@
       <option value="3+" {% if filters.get('tag_count') == '3+' %}selected{% endif %}>3 и более</option>
     </select>
   </label>
-  <label class="check-row">
-    <input type="checkbox" name="bookmarked" {% if filters.get('bookmarked') == 'on' %}checked{% endif %}>
-    Только закладки
+  <label>Закладки
+    <select name="bookmark_state">
+      <option value="all" {% if filters.get('bookmark_state', 'all') == 'all' and filters.get('bookmarked') != 'on' %}selected{% endif %}>Все</option>
+      <option value="bookmarked" {% if filters.get('bookmark_state') == 'bookmarked' or filters.get('bookmarked') == 'on' %}selected{% endif %}>Избранные</option>
+      <option value="not_bookmarked" {% if filters.get('bookmark_state') == 'not_bookmarked' %}selected{% endif %}>Не избранные</option>
+    </select>
+  </label>
+  <label>Закрепления
+    <select name="pin_state">
+      <option value="all" {% if filters.get('pin_state', 'all') == 'all' %}selected{% endif %}>Все</option>
+      <option value="pinned" {% if filters.get('pin_state') == 'pinned' %}selected{% endif %}>Закреплённые</option>
+      <option value="not_pinned" {% if filters.get('pin_state') == 'not_pinned' %}selected{% endif %}>Без закрепления</option>
+    </select>
   </label>
   <button type="submit">Применить</button>
   <a class="button secondary" href="/">Очистить</a>
@@ -48,6 +58,10 @@
   <summary>Как работает фильтр покрытия?</summary>
   <p>Считаются разные теги у публикации, а не причины их появления. Ручное назначение, правило, контекст и хештег одного тега дают один пункт. Фильтр применяется до пагинации и сочетается с остальными фильтрами.</p>
   <p>Текстовая отметка «Мало тегов» видна у публикаций с 0–2 тегами; она не зависит от цвета.</p>
+</details>
+<details class="help-panel compact-help">
+  <summary>Как работают закладки и закрепления?</summary>
+  <p>Закладка отмечает публикацию во всём локальном архиве. Закрепление отдельно поднимает публикацию в подборках закреплённых; лимит действует для каждого источника. Срок вводится по местному времени, пустое поле означает бессрочно. Истёкшие закрепления перестают отображаться и освобождают место сразу, без фоновых задач.</p>
 </details>
 <datalist id="tag-options">
   {% for tag in tags %}<option value="{{ tag.name }}">{% endfor %}
@@ -68,6 +82,22 @@
         </button>
       </form>
     </header>
+    <form class="pin-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/pin">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if not record.pinned %}
+      <label>Закрепить до (необязательно)
+        <input type="datetime-local" name="expires_at">
+      </label>
+      <button type="submit" name="present" value="on">Закрепить</button>
+      {% else %}
+      <span class="muted">Закреплено</span>
+      <label>Изменить срок (пусто — бессрочно)
+        <input type="datetime-local" name="expires_at">
+      </label>
+      <button type="submit" name="present" value="on">Обновить срок</button>
+      <button class="secondary" type="submit" name="present" value="off">Снять</button>
+      {% endif %}
+    </form>
     <div class="post-text">{{ record.post.text }}</div>
     <footer>
       {% if record.tags | length < 3 %}
