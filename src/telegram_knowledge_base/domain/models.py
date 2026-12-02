@@ -78,6 +78,7 @@ class InboxImportReport:
     duplicate_files: int = 0
     disabled_files: int = 0
     error_files: int = 0
+    excluded_files: int = 0
     cancelled: bool = False
 
 
@@ -92,6 +93,7 @@ class ImportProgress:
     disabled_files: int
     error_files: int
     remaining_files: int
+    excluded_files: int = 0
 
 
 ImportJobStatus = Literal[
@@ -125,6 +127,114 @@ class ImportJobState:
     disabled_files: int = 0
     error_files: int = 0
     remaining_files: int = 0
+
+
+class SchedulerFrequency(StrEnum):
+    QUARTER_HOUR = "15m"
+    HOURLY = "1h"
+    EVERY_6_HOURS = "6h"
+    EVERY_12_HOURS = "12h"
+    DAILY = "24h"
+
+    @property
+    def minutes(self) -> int:
+        return {
+            SchedulerFrequency.QUARTER_HOUR: 15,
+            SchedulerFrequency.HOURLY: 60,
+            SchedulerFrequency.EVERY_6_HOURS: 360,
+            SchedulerFrequency.EVERY_12_HOURS: 720,
+            SchedulerFrequency.DAILY: 1440,
+        }[self]
+
+
+class KnowledgeJobMode(StrEnum):
+    PREVIEW = "preview"
+    AUTOTAG = "autotag"
+
+
+KnowledgeJobStatus = Literal[
+    "queued",
+    "running",
+    "cancel_requested",
+    "completed",
+    "completed_with_errors",
+    "cancelled",
+    "interrupted",
+    "failed",
+]
+KnowledgeJobStage = Literal[
+    "queued", "import", "hashtags", "analysis", "apply", "completed"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SchedulerSettings:
+    enabled: bool = False
+    frequency: SchedulerFrequency = SchedulerFrequency.HOURLY
+    mode: KnowledgeJobMode = KnowledgeJobMode.PREVIEW
+    minimum_confidence: float = 0.65
+    minimum_suggestion_coverage: float = 0.05
+
+
+@dataclass(frozen=True, slots=True)
+class SchedulerExclusion:
+    telegram_id: str
+    title: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeJobState:
+    job_id: str
+    status: KnowledgeJobStatus
+    stage: KnowledgeJobStage
+    started_at: str
+    updated_at: str
+    origin: Literal["manual", "scheduled"] = "manual"
+    error_category: str | None = None
+    total_bytes: int = 0
+    completed_bytes: int = 0
+    total_files: int = 0
+    completed_files: int = 0
+    imported_files: int = 0
+    excluded_files: int = 0
+    error_files: int = 0
+    remaining_files: int = 0
+    new_posts: int = 0
+    sources_processed: int = 0
+    source_errors: int = 0
+    suggestions: int = 0
+    applied_assignments: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeCycleReport:
+    imported_files: int = 0
+    excluded_files: int = 0
+    error_files: int = 0
+    remaining_files: int = 0
+    new_posts: int = 0
+    sources_processed: int = 0
+    source_errors: int = 0
+    suggestions: int = 0
+    applied_assignments: int = 0
+    status: Literal["completed", "completed_with_errors", "cancelled"] = "completed"
+
+
+@dataclass(frozen=True, slots=True)
+class SchedulerCheckTimes:
+    last_full_check_at: str | None = None
+    last_new_data_at: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SourceCheckSummary:
+    telegram_id: str
+    title: str
+    enabled: bool
+    last_checked_at: str | None = None
+    last_imported_at: str | None = None
+    latest_published_at: str | None = None
+    post_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,0 +1,232 @@
+{% extends "base.html" %}
+{% block title %}Планировщик{% endblock %}
+{% block content %}
+<h1>Планировщик обработки экспортов</h1>
+{% if scheduler_error %}
+<p class="notice error" role="alert">{{ scheduler_error }}</p>
+{% endif %}
+<p class="notice scheduler-source-note">
+  Новые сообщения добавляются из новых экспортов Telegram Desktop. Программа проверяет выбранные папки на этом компьютере; она не загружает историю из Telegram.
+</p>
+<section class="panel scheduler-summary" aria-labelledby="scheduler-summary-heading">
+  <h2 id="scheduler-summary-heading">Сейчас</h2>
+  <dl class="scheduler-stats">
+    <div><dt>Расписание</dt><dd>{{ schedule_label }}</dd></div>
+    <div><dt>Следующий запуск</dt><dd>{{ next_run_label }}</dd></div>
+    <div><dt>Последняя общая проверка</dt><dd>{{ last_full_label }}</dd></div>
+    <div><dt>Последние новые данные</dt><dd>{{ last_new_label }}</dd></div>
+  </dl>
+  <p class="muted">Время показано по часовому поясу этого компьютера. Пустая проверка подтверждает только доступность локальных папок, а не полноту истории Telegram.</p>
+</section>
+
+{% if attention %}
+<section class="panel scheduler-attention" aria-labelledby="scheduler-attention-heading">
+  <h2 id="scheduler-attention-heading">Требуется проверка</h2>
+  <p>Проверить накопившиеся экспорты сейчас?</p>
+  <p>Добавьте в выбранную папку новый JSON-экспорт, включающий нужный период, и запустите проверку ниже. Открытие этой страницы ничего не импортирует.</p>
+</section>
+{% endif %}
+
+<section class="panel scheduler-folders" aria-labelledby="scheduler-folders-heading">
+  <h2 id="scheduler-folders-heading">Папки экспортов</h2>
+  <p class="scheduler-folder-state">
+    {% if has_exports %}Найдены поддерживаемые экспорты.{% else %}Пока нет поддерживаемых экспортов.{% endif %}
+  </p>
+  <p>Основная папка и дополнительные папки берутся из раздела «Источники».</p>
+  {% if import_directory_names %}
+  <ul class="scheduler-folder-list">
+    {% for name in import_directory_names %}<li>{{ name }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  <form method="post" action="/scheduler/import-directories/browse" class="scheduler-picker">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Выбрать папку с экспортами…</button>
+    <a class="button secondary" href="/sources#import-directories">Управлять папками</a>
+  </form>
+  <details class="compact-help">
+    <summary>Как подготовить экспорт</summary>
+    <p>В Telegram Desktop экспортируйте историю нужного канала в формате JSON и положите полученный файл или папку экспорта в выбранную папку. Повторяющиеся публикации пропускаются. Приложение не управляет Telegram Desktop и не получает сообщения самостоятельно.</p>
+  </details>
+</section>
+
+<section class="panel scheduler-settings" aria-labelledby="scheduler-settings-heading">
+  <h2 id="scheduler-settings-heading">Настройки цикла</h2>
+  <form method="post" action="/scheduler/settings">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="scheduler-settings-grid">
+      <label for="scheduler-frequency">Частота
+        <select id="scheduler-frequency" name="frequency">
+          {% for frequency in frequencies %}
+          <option value="{{ frequency.value }}" {% if settings.frequency == frequency %}selected{% endif %}>
+            {% if frequency.value == "15m" %}Каждые 15 минут{% elif frequency.value == "1h" %}Каждый час{% elif frequency.value == "6h" %}Каждые 6 часов{% elif frequency.value == "12h" %}Каждые 12 часов{% else %}Раз в сутки{% endif %}
+          </option>
+          {% endfor %}
+        </select>
+      </label>
+      <fieldset class="scheduler-mode">
+        <legend>Обработка контекстных тегов</legend>
+        <label><input type="radio" name="mode" value="preview" {% if settings.mode.value == "preview" %}checked{% endif %}> Только preview</label>
+        <label><input type="radio" name="mode" value="autotag" {% if settings.mode.value == "autotag" %}checked{% endif %}> Автотеги утверждённых тегов</label>
+      </fieldset>
+    </div>
+    <details class="compact-help">
+      <summary>Что меняют режимы и частота</summary>
+      <p>Расписание работает, пока вы вошли в Windows, даже если окно приложения закрыто. Пропущенные интервалы не запускаются задним числом. «Только preview» готовит предложения, но не применяет контекстные назначения. «Автотеги» применяет только уже утверждённые теги. Импорт публикаций и обработка авторских хештегов выполняются в обоих режимах.</p>
+    </details>
+    <details class="scheduler-thresholds">
+      <summary>Дополнительные пороги анализа</summary>
+      <div class="scheduler-threshold-grid">
+        <label for="scheduler-confidence">Минимальная оценка движка
+          <input id="scheduler-confidence" type="number" name="minimum_confidence" min="0" max="1" step="0.01" value="{{ settings.minimum_confidence }}">
+        </label>
+        <label for="scheduler-coverage">Минимальное покрытие предложения
+          <input id="scheduler-coverage" type="number" name="minimum_suggestion_coverage" min="0" max="1" step="0.01" value="{{ settings.minimum_suggestion_coverage }}">
+        </label>
+      </div>
+      <p class="muted">Это эвристические пороги локального движка, не вероятности правильности.</p>
+    </details>
+    <fieldset class="scheduler-exclusions">
+      <legend>Исключённые каналы</legend>
+      <p class="muted">Исключение действует только в этом цикле и сохраняется после удаления источника. Обычный ручной импорт и анализ не меняются.</p>
+      {% for source in sources %}
+      <label class="scheduler-check">
+        <input type="checkbox" name="excluded_sources" value="{{ source.telegram_id }}" {% if source.telegram_id in excluded_ids %}checked{% endif %}>
+        <span>{{ source.title }}{% if not source.enabled %} (отключён в источниках){% endif %}</span>
+      </label>
+      {% endfor %}
+      {% for exclusion in exclusions if not exclusion.title %}
+      {% if exclusion.telegram_id not in source_ids %}
+      <label class="scheduler-check">
+        <input type="checkbox" name="excluded_sources" value="{{ exclusion.telegram_id }}" checked>
+        <span>Удалённый источник (ID {{ exclusion.telegram_id }})</span>
+      </label>
+      {% endif %}
+      {% endfor %}
+      {% if not sources and not exclusions %}<p class="muted">Пока нет каналов для исключения.</p>{% endif %}
+    </fieldset>
+    <button type="submit">Сохранить настройки</button>
+  </form>
+</section>
+
+<section class="panel scheduler-actions" aria-labelledby="scheduler-actions-heading">
+  <h2 id="scheduler-actions-heading">Управление запуском</h2>
+  <p>Состояние задания Windows: <strong>{{ schedule_label }}</strong>.</p>
+  <div class="scheduler-action-row">
+    <form method="post" action="/scheduler/enable">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" {% if settings.enabled and schedule.state == "ready" %}disabled{% endif %}>Включить расписание</button>
+    </form>
+    <form method="post" action="/scheduler/disable">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="secondary" type="submit" {% if not settings.enabled %}disabled{% endif %}>Приостановить расписание</button>
+    </form>
+  </div>
+  <details class="compact-help">
+    <summary>Когда работает расписание</summary>
+    <p>Задание запускается Планировщиком Windows под вашей учётной записью, без пароля и повышения прав. Компьютер не пробуждается автоматически. Приостановка запрещает будущие плановые циклы; уже идущий цикл останавливается отдельной кнопкой отмены.</p>
+  </details>
+</section>
+
+<section class="panel scheduler-run" aria-labelledby="scheduler-run-heading">
+  <h2 id="scheduler-run-heading">Проверить экспорты сейчас</h2>
+  <form method="post" action="/scheduler/run" id="scheduler-run-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <fieldset class="scheduler-scope">
+      <legend>Какие каналы обрабатывать</legend>
+      <label><input type="radio" name="scope" value="all" checked> Все разрешённые каналы</label>
+      <label><input type="radio" name="scope" value="selected"> Только выбранные</label>
+    </fieldset>
+    <fieldset class="scheduler-source-selection">
+      <legend>Каналы для выборочной проверки</legend>
+      {% for source in sources %}
+      <label class="scheduler-check">
+        <input type="checkbox" name="source_ids" value="{{ source.telegram_id }}" {% if not source.enabled or source.telegram_id in excluded_ids %}disabled{% endif %}>
+        <span>{{ source.title }}{% if not source.enabled %} (отключён){% elif source.telegram_id in excluded_ids %} (исключён){% endif %}</span>
+      </label>
+      {% else %}
+      <p class="muted">Сначала импортируйте поддерживаемый экспорт.</p>
+      {% endfor %}
+    </fieldset>
+    <button type="submit" {% if job_active %}disabled{% endif %}>Проверить и обработать экспорты</button>
+  </form>
+  <details class="compact-help">
+    <summary>Как работает выборочная проверка</summary>
+    <p>Выборочная проверка не меняет расписание, исключения или общий статус источника. Новые каналы, ещё не созданные импортом, становятся доступны после общей проверки папок. Ручная полная проверка обрабатывает конечный снимок файлов пакетами до 50, затем анализирует каждый источник один раз.</p>
+  </details>
+</section>
+
+<section class="panel scheduler-job" id="knowledge-job-status"
+  data-status-url="/scheduler/status"
+  data-initial-status="{{ job.status if job else 'idle' }}"
+  data-initial-stage="{{ job.stage if job else 'idle' }}"
+  data-initial-origin="{{ job.origin if job else 'manual' }}"
+  data-origin-manual="вручную"
+  data-origin-scheduled="по расписанию"
+  data-stage-import="импорт"
+  data-stage-hashtags="хештеги"
+  data-stage-analysis="анализ"
+  data-stage-apply="назначение тегов"
+  data-stage-completed="завершение"
+  data-total-bytes="{{ job.total_bytes if job else 0 }}"
+  data-completed-bytes="{{ job.completed_bytes if job else 0 }}"
+  data-total-files="{{ job.total_files if job else 0 }}"
+  data-completed-files="{{ job.completed_files if job else 0 }}"
+  data-imported-files="{{ job.imported_files if job else 0 }}"
+  data-excluded-files="{{ job.excluded_files if job else 0 }}"
+  data-error-files="{{ job.error_files if job else 0 }}"
+  data-remaining-files="{{ job.remaining_files if job else 0 }}"
+  data-new-posts="{{ job.new_posts if job else 0 }}"
+  data-sources-processed="{{ job.sources_processed if job else 0 }}"
+  data-suggestions="{{ job.suggestions if job else 0 }}"
+  data-applied-assignments="{{ job.applied_assignments if job else 0 }}"
+  data-poll-interval="1000"
+  data-label-idle="Ожидание запуска."
+  data-label-queued="Подготовка цикла."
+  data-label-running="Цикл выполняется."
+  data-label-cancel-requested="Отмена будет выполнена после текущего действия."
+  data-label-completed="Цикл завершён."
+  data-label-completed-with-errors="Цикл завершён с ошибками."
+  data-label-cancelled="Цикл отменён; готовые результаты сохранены."
+  data-label-interrupted="Цикл был прерван. Запустите проверку повторно."
+  data-label-failed="Цикл остановлен из-за ошибки."
+  data-poll-error="Не удалось обновить состояние. Обновите страницу для повторной проверки.">
+  <h2>Текущий запуск</h2>
+  <p id="knowledge-job-message" role="status" aria-live="polite">
+    {% if job %}{{ job.status }} — этап: {{ job.stage }}{% else %}Проверка ещё не запускалась.{% endif %}
+  </p>
+  <progress id="knowledge-job-progress" class="import-progress" max="1" value="0" aria-label="Прогресс обработки экспортов"></progress>
+  <p id="knowledge-job-counts" class="muted">
+    {% if job %}Обработано файлов {{ job.completed_files }} из {{ job.total_files }}; байт {{ job.completed_bytes }} из {{ job.total_bytes }}. Импортировано {{ job.imported_files }}, исключено {{ job.excluded_files }}, ошибок {{ job.error_files }}, осталось {{ job.remaining_files }}; новых публикаций {{ job.new_posts }}; каналов обработано {{ job.sources_processed }}; предложений {{ job.suggestions }}; назначений {{ job.applied_assignments }}.{% else %}Результаты появятся после запуска.{% endif %}
+  </p>
+  <form method="post" action="/scheduler/cancel" id="scheduler-cancel-form" {% if not job_active %}hidden{% endif %}>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary" type="submit">Отменить текущий цикл</button>
+  </form>
+  <script src="/static/jobs-progress.js" defer></script>
+</section>
+
+<section class="panel scheduler-source-checks" aria-labelledby="scheduler-source-checks-heading">
+  <h2 id="scheduler-source-checks-heading">Каналы и результаты проверки</h2>
+  {% if source_checks %}
+  <div class="scheduler-table-wrap">
+    <table>
+      <thead><tr><th>Канал</th><th>Состояние</th><th>Последняя проверка</th><th>Последний импорт</th><th>Последняя публикация</th></tr></thead>
+      <tbody>
+      {% for source in source_checks %}
+      <tr>
+        <th scope="row">{{ source.title }}</th>
+        <td>{% if source.enabled %}Разрешён{% else %}Отключён{% endif %}{% if source.telegram_id in excluded_ids %}; исключён{% endif %}</td>
+        <td>{{ source.last_checked_label }}</td>
+        <td>{{ source.last_imported_label }}</td>
+        <td>{{ source.latest_published_label }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">Каналы появятся здесь после импорта JSON-экспорта.</p>
+  {% endif %}
+  <p class="muted">Дата последней публикации — граница сохранённых данных, а не подтверждение полноты истории.</p>
+</section>
+{% endblock %}

@@ -62,11 +62,19 @@ def import_export_inbox(
     extra_dirs: Sequence[Path] = (),
     progress_callback: Callable[[ImportProgress], None] | None = None,
     cancel_event: Event | None = None,
+    excluded_source_ids: frozenset[str] | None = None,
+    selected_source_ids: frozenset[str] | None = None,
+    candidate_paths: Sequence[Path | None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> InboxImportReport:
     if limit < 1:
         raise ValueError("The inbox import limit must be positive.")
 
-    candidates = _collect_candidates(inbox_dir, extra_dirs)
+    candidates = (
+        list(candidate_paths)
+        if candidate_paths is not None
+        else _collect_candidates(inbox_dir, extra_dirs)
+    )
     candidate_sizes: list[int] = []
     for path in candidates:
         if path is None:
@@ -90,6 +98,7 @@ def import_export_inbox(
     duplicate_files = 0
     disabled_files = 0
     error_files = 0
+    excluded_files = 0
 
     def add_result(item: InboxImportItem) -> None:
         nonlocal imported_files, duplicate_files, disabled_files, error_files
@@ -104,7 +113,7 @@ def import_export_inbox(
             error_files += 1
 
     def process_candidate(path: Path | None) -> None:
-        nonlocal attempted
+        nonlocal attempted, excluded_files
         if path is None:
             add_result(
                 InboxImportItem(status="error", error_category="directory_unavailable")
@@ -134,15 +143,43 @@ def import_export_inbox(
             return
         if store.has_imported_export(content_sha256):
             return
-        seen_hashes.add(content_sha256)
-
-        if attempted >= limit:
-            deferred_hashes.add(content_sha256)
-            return
-        attempted += 1
 
         try:
             export = parse_export(path)
+        except ValueError:
+            if attempted >= limit:
+                deferred_hashes.add(content_sha256)
+                return
+            attempted += 1
+            add_result(InboxImportItem(status="error", error_category="invalid_export"))
+            return
+        except OSError:
+            if attempted >= limit:
+                deferred_hashes.add(content_sha256)
+                return
+            attempted += 1
+            add_result(
+                InboxImportItem(status="error", error_category="unreadable_file")
+            )
+            return
+
+        if excluded_source_ids is not None and (
+            export.source.telegram_id in excluded_source_ids
+        ):
+            excluded_files += 1
+            return
+        if selected_source_ids is not None and (
+            export.source.telegram_id not in selected_source_ids
+        ):
+            return
+        if attempted >= limit:
+            deferred_hashes.add(content_sha256)
+            return
+        seen_hashes.add(content_sha256)
+
+        attempted += 1
+
+        try:
             _validate_export(store, export)
             new_posts = store.save_inbox_import(
                 export.source,
@@ -172,7 +209,9 @@ def import_export_inbox(
     for index, (path, file_size) in enumerate(
         zip(candidates, candidate_sizes, strict=True)
     ):
-        if cancel_event is not None and cancel_event.is_set():
+        if (cancel_event is not None and cancel_event.is_set()) or (
+            cancel_check is not None and cancel_check()
+        ):
             cancelled = True
             cancelled_remaining = len(candidates) - index
             break
@@ -194,6 +233,7 @@ def import_export_inbox(
                     remaining_files=(
                         len(candidates) - completed_files + len(deferred_hashes)
                     ),
+                    excluded_files=excluded_files,
                 )
             )
 
@@ -208,6 +248,7 @@ def import_export_inbox(
         duplicate_files=duplicate_files,
         disabled_files=disabled_files,
         error_files=error_files,
+        excluded_files=excluded_files,
         cancelled=cancelled,
     )
 
@@ -218,6 +259,12 @@ def registered_import_roots(store: ImportDirectoryStore) -> list[Path]:
 
 def inbox_has_candidates(store: ImportDirectoryStore, inbox_dir: Path) -> bool:
     return bool(_collect_candidates(inbox_dir, registered_import_roots(store)))
+
+
+def inbox_candidate_paths(
+    store: ImportDirectoryStore, inbox_dir: Path
+) -> list[Path | None]:
+    return _collect_candidates(inbox_dir, registered_import_roots(store))
 
 
 def _collect_candidates(

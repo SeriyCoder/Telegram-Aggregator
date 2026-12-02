@@ -14,6 +14,7 @@ description: 'Documentation ownership and rules for specs, memos, ADRs and the b
 | `doc/work/archive/phase-<N>/` | Closed memos and plans, never edited again |
 | `doc/work/audits/` | Dated audit reports |
 | `doc/adr/` | Lasting decisions, created on demand |
+| `doc/reference/` | Approved input data for planned items (e.g. tag taxonomy CSV); no secrets or post content |
 
 - The spec describes what the code does. When they disagree, fix the spec or
   file a backlog item; never leave both.

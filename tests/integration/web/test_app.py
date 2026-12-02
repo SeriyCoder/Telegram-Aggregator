@@ -25,6 +25,8 @@ CONTENT_ROUTES = [
     "/filters",
     "/sources",
     "/sources/import-status",
+    "/scheduler",
+    "/scheduler/status",
     "/collections",
     "/collections/1",
 ]
@@ -2229,3 +2231,431 @@ def test_undo_never_recreates_a_source_deleted_after_its_feed_action(
     assert undone.status_code in {303, 409}
     assert all(source.telegram_id != "1001" for source in repository.list_sources())
     assert repository.list_posts("1001") == []
+
+
+ORIGIN = {"Origin": "http://127.0.0.1:8765"}
+
+
+class FakeTaskScheduler:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[tuple[str, Any]] = []
+
+    def register(self, frequency: Any) -> None:
+        self.calls.append(("register", frequency))
+        if self.fail:
+            from telegram_knowledge_base.adapters.desktop.windows_schedule import (
+                ScheduleUnavailable,
+            )
+
+            raise ScheduleUnavailable
+
+    def disable(self) -> None:
+        self.calls.append(("disable", None))
+
+    def status(self, frequency: Any, now: datetime) -> Any:
+        from telegram_knowledge_base.adapters.desktop.windows_schedule import (
+            ScheduleStatus,
+        )
+
+        self.calls.append(("status", frequency))
+        return ScheduleStatus(state="missing", next_run_at=None)
+
+
+class FakeKnowledgeRunner:
+    def __init__(self, *, busy: bool = False) -> None:
+        self.busy = busy
+        self.starts: list[list[str] | None] = []
+        self.cancelled = 0
+
+    def start_background(self, selected_source_ids: list[str] | None = None) -> str:
+        if self.busy:
+            from telegram_knowledge_base.adapters.jobs.runner import KnowledgeJobBusy
+
+            raise KnowledgeJobBusy
+        self.starts.append(selected_source_ids)
+        return "fake-job"
+
+    def request_cancel(self) -> bool:
+        self.cancelled += 1
+        return True
+
+    def recover_interrupted(self) -> None:
+        return None
+
+
+def _scheduler_client(client: TestClient) -> tuple[str, FakeTaskScheduler]:
+    token = _setup_session(client)
+    scheduler = FakeTaskScheduler()
+    client.app.state.task_scheduler = scheduler  # type: ignore[attr-defined]
+    return token, scheduler
+
+
+def _settings_form(token: str, **overrides: Any) -> dict[str, Any]:
+    form: dict[str, Any] = {
+        "csrf_token": token,
+        "frequency": "1h",
+        "mode": "autotag",
+        "minimum_confidence": "0.65",
+        "minimum_suggestion_coverage": "0.05",
+        "excluded_sources": ["1002"],
+    }
+    form.update(overrides)
+    return form
+
+
+def test_scheduler_tab_is_separate_and_sources_page_has_no_scheduler_controls(
+    client: TestClient,
+) -> None:
+    _scheduler_client(client)
+
+    page = client.get("/scheduler")
+    sources = client.get("/sources")
+
+    assert page.status_code == 200
+    assert 'href="/scheduler"' in page.text
+    assert "Планировщик" in page.text
+    for marker in (
+        'action="/scheduler/settings"',
+        'action="/scheduler/enable"',
+        'action="/scheduler/run"',
+        'name="frequency"',
+        'name="mode"',
+        'name="excluded_sources"',
+        "Новые сообщения добавляются из новых экспортов Telegram Desktop",
+    ):
+        assert marker in page.text
+    for option in ("15m", "1h", "6h", "12h", "24h"):
+        assert f'value="{option}"' in page.text
+    assert not re.search(r"<details[^>]*\bopen\b", page.text)
+    assert "/scheduler/" not in sources.text.replace('href="/scheduler"', "")
+
+
+def test_new_database_scheduler_page_shows_schedule_off_and_preview_selected(
+    client: TestClient,
+) -> None:
+    _scheduler_client(client)
+
+    page = client.get("/scheduler").text
+
+    assert re.search(r'<input[^>]*value="preview"[^>]*\bchecked\b', page)
+    assert not re.search(r'<input[^>]*value="autotag"[^>]*\bchecked\b', page)
+    assert re.search(r'<option[^>]*value="1h"[^>]*\bselected\b', page)
+    assert "Выключен" in page
+    assert '<progress id="knowledge-job-progress"' in page
+
+
+def test_saved_scheduler_settings_survive_redirect_and_reload(
+    client: TestClient, web_database: Path
+) -> None:
+    token, scheduler = _scheduler_client(client)
+
+    response = client.post(
+        "/scheduler/settings",
+        data=_settings_form(token, frequency="6h"),
+        headers=ORIGIN,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/scheduler")
+    page = client.get(response.headers["location"]).text
+    assert re.search(r'<option[^>]*value="6h"[^>]*\bselected\b', page)
+    assert re.search(r'<input[^>]*value="autotag"[^>]*\bchecked\b', page)
+    assert re.search(
+        r'<input[^>]*name="excluded_sources"[^>]*value="1002"[^>]*\bchecked\b', page
+    )
+    assert not re.search(
+        r'<input[^>]*name="excluded_sources"[^>]*value="1001"[^>]*\bchecked\b', page
+    )
+    repository = Repository(web_database)
+    assert repository.get_scheduler_settings().enabled is False
+    assert [item.telegram_id for item in repository.list_scheduler_exclusions()] == [
+        "1002"
+    ]
+    assert all(source.enabled for source in repository.list_sources())
+    assert [call for call in scheduler.calls if call[0] != "status"] == []
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"frequency": "5m"},
+        {"mode": "everything"},
+        {"minimum_confidence": "1.5"},
+        {"minimum_suggestion_coverage": "nan"},
+    ],
+)
+def test_invalid_scheduler_settings_are_rejected_without_changes(
+    client: TestClient, web_database: Path, override: dict[str, str]
+) -> None:
+    token, scheduler = _scheduler_client(client)
+    before = Repository(web_database).get_scheduler_settings()
+
+    response = client.post(
+        "/scheduler/settings", data=_settings_form(token, **override), headers=ORIGIN
+    )
+
+    assert response.status_code == 400
+    assert Repository(web_database).get_scheduler_settings() == before
+    assert Repository(web_database).list_scheduler_exclusions() == []
+    assert [call for call in scheduler.calls if call[0] != "status"] == []
+
+
+def test_enable_registers_task_before_allowing_scheduled_runs(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import SchedulerFrequency
+
+    token, scheduler = _scheduler_client(client)
+    client.post(
+        "/scheduler/settings",
+        data=_settings_form(token, frequency="12h"),
+        headers=ORIGIN,
+    )
+
+    response = client.post(
+        "/scheduler/enable", data={"csrf_token": token}, headers=ORIGIN
+    )
+
+    assert response.status_code == 303
+    assert ("register", SchedulerFrequency.EVERY_12_HOURS) in scheduler.calls
+    assert Repository(web_database).get_scheduler_settings().enabled is True
+
+
+def test_changing_enabled_schedule_frequency_re_registers_before_reenabling(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import SchedulerFrequency
+
+    token, scheduler = _scheduler_client(client)
+    repository = Repository(web_database)
+    repository.set_schedule_enabled(True)
+
+    response = client.post(
+        "/scheduler/settings",
+        data=_settings_form(token, frequency="6h"),
+        headers=ORIGIN,
+    )
+
+    assert response.status_code == 303
+    assert ("register", SchedulerFrequency.EVERY_6_HOURS) in scheduler.calls
+    assert repository.get_scheduler_settings().enabled is True
+
+
+def test_failed_frequency_update_keeps_schedule_disabled_with_visible_error(
+    client: TestClient, web_database: Path
+) -> None:
+    token, scheduler = _scheduler_client(client)
+    scheduler.fail = True
+    repository = Repository(web_database)
+    repository.set_schedule_enabled(True)
+
+    response = client.post(
+        "/scheduler/settings",
+        data=_settings_form(token, frequency="6h"),
+        headers=ORIGIN,
+    )
+
+    assert response.status_code == 503
+    assert "осталось выключенным" in response.text
+    assert repository.get_scheduler_settings().enabled is False
+    assert repository.get_scheduler_settings().frequency.value == "6h"
+
+
+def test_failed_registration_leaves_schedule_disabled_with_visible_error(
+    client: TestClient, web_database: Path
+) -> None:
+    token = _setup_session(client)
+    scheduler = FakeTaskScheduler(fail=True)
+    client.app.state.task_scheduler = scheduler  # type: ignore[attr-defined]
+
+    response = client.post(
+        "/scheduler/enable", data={"csrf_token": token}, headers=ORIGIN
+    )
+
+    assert response.status_code == 503
+    assert "Не удалось" in response.text
+    assert Repository(web_database).get_scheduler_settings().enabled is False
+
+
+def test_disable_clears_permission_before_disabling_windows_task(
+    client: TestClient, web_database: Path
+) -> None:
+    token, scheduler = _scheduler_client(client)
+    repository = Repository(web_database)
+    repository.set_schedule_enabled(True)
+    observed: list[bool] = []
+
+    def disable() -> None:
+        observed.append(repository.get_scheduler_settings().enabled)
+
+    scheduler.disable = disable  # type: ignore[method-assign]
+
+    response = client.post(
+        "/scheduler/disable", data={"csrf_token": token}, headers=ORIGIN
+    )
+
+    assert response.status_code == 303
+    assert observed == [False]
+    assert repository.get_scheduler_settings().enabled is False
+
+
+def test_run_now_starts_all_or_exact_selection_without_changing_settings(
+    client: TestClient, web_database: Path
+) -> None:
+    token, _ = _scheduler_client(client)
+    runner = FakeKnowledgeRunner()
+    client.app.state.knowledge_runner = runner  # type: ignore[attr-defined]
+    before = Repository(web_database).get_scheduler_settings()
+
+    everything = client.post(
+        "/scheduler/run", data={"csrf_token": token, "scope": "all"}, headers=ORIGIN
+    )
+    selected = client.post(
+        "/scheduler/run",
+        data={"csrf_token": token, "scope": "selected", "source_ids": ["1002"]},
+        headers=ORIGIN,
+    )
+    empty = client.post(
+        "/scheduler/run",
+        data={"csrf_token": token, "scope": "selected"},
+        headers=ORIGIN,
+    )
+
+    assert everything.status_code == 303
+    assert selected.status_code == 303
+    assert empty.status_code == 400
+    assert runner.starts == [None, ["1002"]]
+    assert Repository(web_database).get_scheduler_settings() == before
+    assert Repository(web_database).list_scheduler_exclusions() == []
+
+
+def test_run_now_reports_busy_without_starting_second_cycle(
+    client: TestClient,
+) -> None:
+    token, _ = _scheduler_client(client)
+    client.app.state.knowledge_runner = FakeKnowledgeRunner(busy=True)  # type: ignore[attr-defined]
+
+    response = client.post(
+        "/scheduler/run", data={"csrf_token": token, "scope": "all"}, headers=ORIGIN
+    )
+
+    assert response.status_code == 409
+    assert "уже" in response.text
+
+
+def test_cancel_requests_stop_of_current_cycle_only(
+    client: TestClient, web_database: Path
+) -> None:
+    token, scheduler = _scheduler_client(client)
+    runner = FakeKnowledgeRunner()
+    client.app.state.knowledge_runner = runner  # type: ignore[attr-defined]
+    Repository(web_database).set_schedule_enabled(True)
+
+    response = client.post(
+        "/scheduler/cancel", data={"csrf_token": token}, headers=ORIGIN
+    )
+
+    assert response.status_code == 303
+    assert runner.cancelled == 1
+    assert Repository(web_database).get_scheduler_settings().enabled is True
+    assert [call for call in scheduler.calls if call[0] != "status"] == []
+
+
+def test_scheduler_status_returns_only_safe_aggregates(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import KnowledgeJobState
+
+    _scheduler_client(client)
+    Repository(web_database).save_knowledge_job_state(
+        KnowledgeJobState(
+            job_id="synthetic-job",
+            status="running",
+            stage="import",
+            started_at="2026-12-02T00:00:00Z",
+            updated_at="2026-12-02T00:00:01Z",
+            total_bytes=1000,
+            completed_bytes=250,
+            total_files=4,
+            completed_files=1,
+            imported_files=1,
+            new_posts=3,
+        )
+    )
+
+    response = client.get("/scheduler/status")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "running"
+    assert payload["stage"] == "import"
+    assert payload["total_bytes"] == 1000
+    assert payload["completed_bytes"] == 250
+    assert payload["total_files"] == 4
+    assert payload["completed_files"] == 1
+    assert payload["origin"] == "manual"
+    assert payload["new_posts"] == 3
+    assert str(web_database.parent) not in response.text
+    assert "\\" not in response.text
+
+
+def test_scheduler_status_exposes_requested_cancellation(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import KnowledgeJobState
+
+    _scheduler_client(client)
+    repository = Repository(web_database)
+    repository.save_knowledge_job_state(
+        KnowledgeJobState(
+            job_id="cancel-job",
+            status="running",
+            stage="analysis",
+            started_at="2026-12-02T00:00:00Z",
+            updated_at="2026-12-02T00:00:01Z",
+        )
+    )
+    assert repository.request_knowledge_job_cancellation("cancel-job")
+
+    response = client.get("/scheduler/status")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "cancel_requested"
+
+
+def test_idle_scheduler_offers_manual_check_without_starting_on_get(
+    client: TestClient, web_database: Path
+) -> None:
+    _scheduler_client(client)
+    runner = FakeKnowledgeRunner()
+    client.app.state.knowledge_runner = runner  # type: ignore[attr-defined]
+
+    feed = client.get("/")
+    page = client.get("/scheduler")
+
+    assert "Требуется проверка" in feed.text
+    assert "Проверить накопившиеся экспорты сейчас?" in page.text
+    assert "Ещё не проверяли" in page.text
+    assert runner.starts == []
+    assert Repository(web_database).get_knowledge_job_state() is None
+
+
+def test_scheduler_folder_picker_adds_folder_and_returns_to_scheduler(
+    client: TestClient, web_database: Path, tmp_path: Path
+) -> None:
+    token, _ = _scheduler_client(client)
+    folder = tmp_path / "Telegram Desktop"
+    folder.mkdir()
+    client.app.state.folder_picker = lambda: str(folder)  # type: ignore[attr-defined]
+
+    response = client.post(
+        "/scheduler/import-directories/browse",
+        data={"csrf_token": token},
+        headers=ORIGIN,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/scheduler")
+    saved = Repository(web_database).list_import_directories()
+    assert [item.path for item in saved] == [str(folder.resolve())]

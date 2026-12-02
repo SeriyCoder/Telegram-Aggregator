@@ -739,3 +739,199 @@ def test_import_inbox_command_uses_registered_folders_without_printing_paths(
     assert str(folder) not in rendered
     assert folder.name not in rendered
     assert Repository(database).count_posts() == 2
+
+
+def _forbid_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    import uvicorn
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("jobs commands must not start HTTP")
+
+    monkeypatch.setattr(uvicorn, "run", fail)
+
+
+def _data_with_export(tmp_path: Path) -> Path:
+    data_dir = tmp_path / "data"
+    export = data_dir / "inbox" / "channel" / "result.json"
+    export.parent.mkdir(parents=True)
+    export.write_bytes((FIXTURES / "public_channel.json").read_bytes())
+    return data_dir
+
+
+def test_jobs_run_processes_exports_and_prints_only_safe_aggregates(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.config.settings import load_settings
+
+    data_dir = _data_with_export(tmp_path)
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(sys, "argv", ["telegram_knowledge_base", "jobs", "run"])
+    _forbid_http(monkeypatch)
+
+    assert main() == 0
+
+    output = capsys.readouterr()
+    rendered = output.out + output.err
+    assert "New posts: 2" in rendered
+    assert "Plain synthetic post" not in rendered
+    assert str(data_dir) not in rendered
+    assert "result.json" not in rendered
+    assert Repository(load_settings().database_path).count_posts() == 2
+
+
+def test_scheduled_run_does_nothing_while_schedule_is_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+
+    data_dir = _data_with_export(tmp_path)
+    monkeypatch.delenv("TKB_DATA_DIR", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "telegram_knowledge_base",
+            "jobs",
+            "run",
+            "--scheduled",
+            "--data-dir",
+            str(data_dir),
+        ],
+    )
+    _forbid_http(monkeypatch)
+
+    assert main() == 0
+
+    assert "Scheduled processing is disabled." in capsys.readouterr().out
+    assert Repository(data_dir / "knowledge.sqlite3").count_posts() == 0
+
+
+def test_enabled_scheduled_run_uses_the_registered_data_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+
+    data_dir = _data_with_export(tmp_path)
+    other = tmp_path / "unrelated-environment-data"
+    database = data_dir / "knowledge.sqlite3"
+    initialize_database(database)
+    Repository(database).set_schedule_enabled(True)
+    monkeypatch.setenv("TKB_DATA_DIR", str(other))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "telegram_knowledge_base",
+            "jobs",
+            "run",
+            "--scheduled",
+            "--data-dir",
+            str(data_dir),
+        ],
+    )
+    _forbid_http(monkeypatch)
+
+    assert main() == 0
+
+    assert Repository(database).count_posts() == 2
+    state = Repository(database).get_knowledge_job_state()
+    assert state is not None
+    assert state.origin == "scheduled"
+    assert not (other / "knowledge.sqlite3").exists()
+
+
+def test_scheduled_run_rejects_relative_data_directory_without_echo(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "telegram_knowledge_base",
+            "jobs",
+            "run",
+            "--scheduled",
+            "--data-dir",
+            "relative-private-data",
+        ],
+    )
+
+    assert main() == 1
+
+    output = capsys.readouterr()
+    assert "relative-private-data" not in output.out + output.err
+    assert not (tmp_path / "relative-private-data").exists()
+
+
+def test_jobs_run_reports_busy_without_processing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.storage.lock import AccountLock
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+
+    data_dir = _data_with_export(tmp_path)
+    initialize_database(data_dir / "knowledge.sqlite3")
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(sys, "argv", ["telegram_knowledge_base", "jobs", "run"])
+
+    with AccountLock(data_dir / "inbox-import.lock"):
+        assert main() == 1
+
+    output = capsys.readouterr()
+    assert "already running" in output.out + output.err
+    assert Repository(data_dir / "knowledge.sqlite3").count_posts() == 0
+
+
+def test_jobs_status_and_cancel_use_only_safe_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.domain.models import KnowledgeJobState
+
+    data_dir = tmp_path / "data"
+    database = data_dir / "knowledge.sqlite3"
+    initialize_database(database)
+    Repository(database).save_knowledge_job_state(
+        KnowledgeJobState(
+            job_id="cli-job",
+            status="running",
+            stage="analysis",
+            started_at="2026-12-02T00:00:00Z",
+            updated_at="2026-12-02T00:00:01Z",
+            new_posts=4,
+        )
+    )
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+
+    monkeypatch.setattr(sys, "argv", ["telegram_knowledge_base", "jobs", "status"])
+    assert main() == 0
+    status = capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["telegram_knowledge_base", "jobs", "cancel"])
+    assert main() == 0
+
+    assert "running" in status
+    assert "analysis" in status
+    assert str(data_dir) not in status
+    assert Repository(database).knowledge_job_cancellation_requested("cli-job")

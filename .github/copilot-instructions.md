@@ -25,7 +25,10 @@ MVP-04 запускается только на localhost через `scripts/st
 ручного, правилового и контекстного назначения; анализ не использует сеть,
 скачиваемую модель, Telegram-сессию или scheduler. FUTURE-10 расширяет
 каталог поиском, метаданными, локальным импортом предложений и проверяемыми
-основаниями, не назначая теги постам автоматически. Целевой продукт —
+основаниями, не назначая теги постам автоматически. FUTURE-06 запускает
+локальную обработку экспортов, которые пользователь обновляет самостоятельно,
+по явному ручному действию или выключенному по умолчанию заданию Windows; новых
+сообщений из Telegram приложение не получает. Целевой продукт —
 устанавливаемое приложение для одного Windows-компьютера; телефон, мобильная
 версия и удалённый доступ вне текущего плана (порядок работ — в backlog).
 
@@ -42,10 +45,12 @@ MVP-04 запускается только на localhost через `scripts/st
 | `doc/work/active/` | You are continuing the item in flight |
 | `doc/work/archive/` | You need the reasoning behind a closed item |
 | `doc/work/audits/` | You need past drift findings |
+| `doc/reference/` | You need approved input data, e.g. the 3-level tag taxonomy for FUTURE-25 |
 | `.github/skills/` | You are running a loop step — complete step definitions and `/` commands |
 | `.github/instructions/` | You need path-scoped rules |
 | `src/telegram_knowledge_base/` | You are changing application layers: domain, use cases, adapters or web |
-| `src/telegram_knowledge_base/adapters/desktop/` | You are changing local Windows desktop integrations such as native folder dialogs |
+| `src/telegram_knowledge_base/adapters/desktop/` | You are changing local Windows desktop integrations such as native folder dialogs and scheduled tasks |
+| `src/telegram_knowledge_base/adapters/jobs/` | You are changing the serialized local knowledge-processing runner |
 | `src/telegram_knowledge_base/adapters/tagging/` | You are changing the local offline contextual tag engine |
 | `src/telegram_knowledge_base/web/templates/` | You are changing server-rendered pages or fragments |
 | `tests/` | You are adding offline unit or integration tests |

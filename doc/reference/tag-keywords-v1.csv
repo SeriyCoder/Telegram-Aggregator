@@ -1,0 +1,898 @@
+tag,strength,weight,stem,match
+Выборы в Кнессет,strong,3,кнессет,word_start
+Выборы в Кнессет,strong,3,экзит-пол,word_start
+Выборы в Кнессет,strong,3,экзит пол,word_start
+Выборы в Кнессет,strong,3,избирательн,word_start
+Выборы в Кнессет,strong,3,праймериз,word_start
+Выборы в Кнессет,strong,3,ширьон,word_start
+Выборы в Кнессет,weak,1,выбор,word_start
+Выборы в Кнессет,weak,1,голосован,word_start
+Выборы в Кнессет,weak,1,явк,word_start
+Выборы в Кнессет,weak,1,мандат,word_start
+Выборы в Кнессет,weak,1,бюллетен,word_start
+Выборы в Кнессет,weak,1,участк,word_start
+Выборы в Кнессет,weak,1,опрос,word_start
+Выборы в Кнессет,weak,1,цик,whole_word
+Партии и коалиция,strong,3,ликуд,word_start
+Партии и коалиция,strong,3,айзенкот,word_start
+Партии и коалиция,strong,3,нетаниягу,word_start
+Партии и коалиция,strong,3,нетаньягу,word_start
+Партии и коалиция,strong,3,либерман,word_start
+Партии и коалиция,strong,3,бен-гвир,word_start
+Партии и коалиция,strong,3,бен гвир,word_start
+Партии и коалиция,strong,3,смотрич,word_start
+Партии и коалиция,strong,3,лапид,word_start
+Партии и коалиция,strong,3,беннет,word_start
+Партии и коалиция,strong,3,мансур аббас,word_start
+Партии и коалиция,strong,3,раам,whole_word
+Партии и коалиция,strong,3,нди,whole_word
+Партии и коалиция,weak,1,коалиц,word_start
+Партии и коалиция,weak,1,оппозиц,word_start
+Партии и коалиция,weak,1,парти,word_start
+Партии и коалиция,weak,1,правительств,word_start
+Партии и коалиция,weak,1,министр,word_start
+Партии и коалиция,weak,1,фракц,word_start
+Партии и коалиция,weak,1,герцог,word_start
+БАГАЦ и законы,strong,3,багац,word_start
+БАГАЦ и законы,strong,3,баарав-миара,word_start
+БАГАЦ и законы,strong,3,юрсоветниц,word_start
+БАГАЦ и законы,strong,3,юридическ советниц,word_start
+БАГАЦ и законы,strong,3,самороспуск,word_start
+БАГАЦ и законы,weak,1,законопроект,word_start
+БАГАЦ и законы,weak,1,верховн суд,word_start
+БАГАЦ и законы,weak,1,чтени,word_start
+БАГАЦ и законы,weak,1,кнессет,word_start
+БАГАЦ и законы,weak,1,полномоч,word_start
+БАГАЦ и законы,weak,1,судебн,word_start
+Расследование 7 октября,strong,3,катаргейт,word_start
+Расследование 7 октября,strong,3,комисс по расследован,word_start
+Расследование 7 октября,strong,3,ночь с 6 на 7,word_start
+Расследование 7 октября,weak,1,7 октябр,word_start
+Расследование 7 октября,weak,1,расследован,word_start
+Расследование 7 октября,weak,1,провал,word_start
+Расследование 7 октября,weak,1,ответственност,word_start
+Расследование 7 октября,weak,1,комисс,word_start
+Призыв ультраортодоксов,strong,3,ультраортодокс,word_start
+Призыв ультраортодоксов,strong,3,харедим,word_start
+Призыв ультраортодоксов,strong,3,йешив,word_start
+Призыв ультраортодоксов,strong,3,ешив,word_start
+Призыв ультраортодоксов,strong,3,уклонист,word_start
+Призыв ультраортодоксов,strong,3,яхадут,word_start
+Призыв ультраортодоксов,strong,3,шас,whole_word
+Призыв ультраортодоксов,weak,1,призыв,word_start
+Призыв ультраортодоксов,weak,1,дезертир,word_start
+Призыв ультраортодоксов,weak,1,арми,word_start
+Призыв ультраортодоксов,weak,1,шабат,word_start
+Призыв ультраортодоксов,weak,1,гиюр,word_start
+Призыв ультраортодоксов,weak,1,раввин,word_start
+Призыв ультраортодоксов,weak,1,бней брак,word_start
+Иудея и Самария,strong,3,иуде и самар,word_start
+Иудея и Самария,strong,3,западн берег,word_start
+Иудея и Самария,strong,3,террорпоселенц,word_start
+Иудея и Самария,strong,3,поселенц,word_start
+Иудея и Самария,strong,3,хеврон,word_start
+Иудея и Самария,strong,3,иерихон,word_start
+Иудея и Самария,strong,3,шхем,word_start
+Иудея и Самария,strong,3,кусра,word_start
+Иудея и Самария,strong,3,тайбе,word_start
+Иудея и Самария,weak,1,поселен,word_start
+Иудея и Самария,weak,1,поджог,word_start
+Иудея и Самария,weak,1,погром,word_start
+Иудея и Самария,weak,1,насили,word_start
+Иудея и Самария,weak,1,район e1,word_start
+Иудея и Самария,weak,1,нахала,word_start
+Дипломатия Израиля,strong,3,авраамов,word_start
+Дипломатия Израиля,strong,3,гидеон саар,word_start
+Дипломатия Израиля,strong,3,ле бурже,word_start
+Дипломатия Израиля,weak,1,нормализац,word_start
+Дипломатия Израиля,weak,1,израил,word_start
+Дипломатия Израиля,weak,1,посольств,word_start
+Дипломатия Израиля,weak,1,санкц,word_start
+Дипломатия Израиля,weak,1,бойкот,word_start
+Дипломатия Израиля,weak,1,мус,whole_word
+Дипломатия Израиля,weak,1,оон,word_start
+Дипломатия Израиля,weak,1,марокко,word_start
+Операции ЦАХАЛ,strong,3,цахал,word_start
+Операции ЦАХАЛ,strong,3,армия израиля,word_start
+Операции ЦАХАЛ,strong,3,израильск арм,word_start
+Операции ЦАХАЛ,strong,3,рафаэл,word_start
+Операции ЦАХАЛ,strong,3,эльбит,word_start
+Операции ЦАХАЛ,strong,3,железн купол,word_start
+Операции ЦАХАЛ,weak,1,ликвидац,word_start
+Операции ЦАХАЛ,weak,1,удар,word_start
+Операции ЦАХАЛ,weak,1,боевик,word_start
+Операции ЦАХАЛ,weak,1,дивиз,word_start
+Операции ЦАХАЛ,weak,1,генштаб,word_start
+Операции ЦАХАЛ,weak,1,замир,word_start
+Операции ЦАХАЛ,weak,1,туннел,word_start
+Операции ЦАХАЛ,weak,1,склад оружи,word_start
+Тыл и резервисты,strong,3,командован тыла,word_start
+Тыл и резервисты,strong,3,милуим,word_start
+Тыл и резервисты,strong,3,резервист,word_start
+Тыл и резервисты,weak,1,сирен,word_start
+Тыл и резервисты,weak,1,укрыт,word_start
+Тыл и резервисты,weak,1,гражданск оборон,word_start
+Тыл и резервисты,weak,1,ложн тревог,word_start
+Тыл и резервисты,weak,1,возврат оруж,word_start
+Спецслужбы и шпионаж,strong,3,шабак,word_start
+Спецслужбы и шпионаж,strong,3,моссад,word_start
+Спецслужбы и шпионаж,strong,3,аман,whole_word
+Спецслужбы и шпионаж,strong,3,дувдеван,word_start
+Спецслужбы и шпионаж,strong,3,шпионаж,word_start
+Спецслужбы и шпионаж,weak,1,разведк,word_start
+Спецслужбы и шпионаж,weak,1,агент,word_start
+Спецслужбы и шпионаж,weak,1,иранск,word_start
+Спецслужбы и шпионаж,weak,1,задани,word_start
+Спецслужбы и шпионаж,weak,1,приговор,word_start
+Спецслужбы и шпионаж,weak,1,зини,word_start
+Спецслужбы и шпионаж,weak,1,спецоперац,word_start
+Сектор Газа,strong,3,хамас,word_start
+Сектор Газа,strong,3,сектор газ,word_start
+Сектор Газа,strong,3,в газе,word_start
+Сектор Газа,strong,3,хан-юнес,word_start
+Сектор Газа,strong,3,рафиах,word_start
+Сектор Газа,strong,3,совет мира,word_start
+Сектор Газа,weak,1,разоружен,word_start
+Сектор Газа,weak,1,боевик,word_start
+Сектор Газа,weak,1,туннел,word_start
+Сектор Газа,weak,1,восстановлен,word_start
+Сектор Газа,weak,1,кушнер,word_start
+Сектор Газа,weak,1,анклав,word_start
+Сектор Газа,weak,1,международн сил,word_start
+Заложники ХАМАС,strong,3,заложник,word_start
+Заложники ХАМАС,strong,3,фестивал нова,word_start
+Заложники ХАМАС,strong,3,бейт нова,word_start
+Заложники ХАМАС,strong,3,книга судеб,word_start
+Заложники ХАМАС,weak,1,7 октябр,word_start
+Заложники ХАМАС,weak,1,плен,word_start
+Заложники ХАМАС,weak,1,похищен,word_start
+Заложники ХАМАС,weak,1,выживш,word_start
+Заложники ХАМАС,weak,1,годовщин,word_start
+Заложники ХАМАС,weak,1,память погибш,word_start
+Ливан и Хизбалла,strong,3,хизбалл,word_start
+Ливан и Хизбалла,strong,3,хезболл,word_start
+Ливан и Хизбалла,strong,3,южн ливан,word_start
+Ливан и Хизбалла,strong,3,литан,word_start
+Ливан и Хизбалла,strong,3,буфор,word_start
+Ливан и Хизбалла,strong,3,дахия,word_start
+Ливан и Хизбалла,weak,1,ливан,word_start
+Ливан и Хизбалла,weak,1,бейрут,word_start
+Ливан и Хизбалла,weak,1,рамочн соглашен,word_start
+Ливан и Хизбалла,weak,1,президент аун,word_start
+Ливан и Хизбалла,weak,1,прекращен огн,word_start
+Ливан и Хизбалла,weak,1,буферн зон,word_start
+Иран и Ормуз,strong,3,ксир,word_start
+Иран и Ормуз,strong,3,ормуз,word_start
+Иран и Ормуз,strong,3,остров харк,word_start
+Иран и Ормуз,strong,3,хаменеи,word_start
+Иран и Ормуз,strong,3,пезешкиан,word_start
+Иран и Ормуз,strong,3,арагчи,word_start
+Иран и Ормуз,strong,3,аракчи,word_start
+Иран и Ормуз,strong,3,галибаф,word_start
+Иран и Ормуз,strong,3,магатэ,word_start
+Иран и Ормуз,weak,1,иран,word_start
+Иран и Ормуз,weak,1,тегеран,word_start
+Иран и Ормуз,weak,1,ядерн,word_start
+Иран и Ормуз,weak,1,уран,word_start
+Иран и Ормуз,weak,1,centcom,word_start
+Иран и Ормуз,weak,1,перемир,word_start
+Иран и Ормуз,weak,1,меморандум,word_start
+Иран и Ормуз,weak,1,судоходств,word_start
+"Сирия, Ирак, Йемен",strong,3,хусит,word_start
+"Сирия, Ирак, Йемен",strong,3,kataib,word_start
+"Сирия, Ирак, Йемен",strong,3,катаиб,word_start
+"Сирия, Ирак, Йемен",strong,3,иракск курдистан,word_start
+"Сирия, Ирак, Йемен",strong,3,эрбил,word_start
+"Сирия, Ирак, Йемен",weak,1,сири,word_start
+"Сирия, Ирак, Йемен",weak,1,дамаск,word_start
+"Сирия, Ирак, Йемен",weak,1,ирак,word_start
+"Сирия, Ирак, Йемен",weak,1,багдад,word_start
+"Сирия, Ирак, Йемен",weak,1,йемен,word_start
+"Сирия, Ирак, Йемен",weak,1,aramco,word_start
+"Сирия, Ирак, Йемен",weak,1,вывод войск,word_start
+Фронт и обстрелы,strong,3,всу,whole_word
+Фронт и обстрелы,strong,3,сырск,word_start
+Фронт и обстрелы,strong,3,драпат,word_start
+Фронт и обстрелы,strong,3,shahed,word_start
+Фронт и обстрелы,strong,3,кинжал,word_start
+Фронт и обстрелы,strong,3,искандер,word_start
+Фронт и обстрелы,strong,3,миг-29,word_start
+Фронт и обстрелы,strong,3,дтэк,word_start
+Фронт и обстрелы,weak,1,украин,word_start
+Фронт и обстрелы,weak,1,киев,word_start
+Фронт и обстрелы,weak,1,харьков,word_start
+Фронт и обстрелы,weak,1,фронт,word_start
+Фронт и обстрелы,weak,1,пво,whole_word
+Фронт и обстрелы,weak,1,наступлен,word_start
+Фронт и обстрелы,weak,1,обстрел,word_start
+Фронт и обстрелы,weak,1,ракетн удар,word_start
+Фронт и обстрелы,weak,1,завал,word_start
+Удары по НПЗ,strong,3,славнефть-янос,word_start
+Удары по НПЗ,strong,3,саратовск нпз,word_start
+Удары по НПЗ,strong,3,оренбургск гпз,word_start
+Удары по НПЗ,strong,3,безэкипажн катер,word_start
+Удары по НПЗ,strong,3,мадяр,word_start
+Удары по НПЗ,weak,1,нпз,whole_word
+Удары по НПЗ,weak,1,бпла,word_start
+Удары по НПЗ,weak,1,дрон,word_start
+Удары по НПЗ,weak,1,нефтян терминал,word_start
+Удары по НПЗ,weak,1,энергообъект,word_start
+Удары по НПЗ,weak,1,крым,word_start
+Удары по НПЗ,weak,1,подстанц,word_start
+Удары по НПЗ,weak,1,склад wildberries,word_start
+Удары по НПЗ,weak,1,ozon,word_start
+Топливный кризис РФ,strong,3,топливн кризис,word_start
+Топливный кризис РФ,strong,3,талон на бензин,word_start
+Топливный кризис РФ,strong,3,дефицит бензин,word_start
+Топливный кризис РФ,strong,3,дефицит топлив,word_start
+Топливный кризис РФ,weak,1,азс,whole_word
+Топливный кризис РФ,weak,1,бензин,word_start
+Топливный кризис РФ,weak,1,дизел,word_start
+Топливный кризис РФ,weak,1,ограничен на продаж,word_start
+Топливный кризис РФ,weak,1,очеред,word_start
+Топливный кризис РФ,weak,1,крым,word_start
+Топливный кризис РФ,weak,1,севастопол,word_start
+Помощь Украине,strong,3,purl,word_start
+Помощь Украине,strong,3,drone deal,word_start
+Помощь Украине,strong,3,ucr2026,word_start
+Помощь Украине,strong,3,коалиц желающ,word_start
+Помощь Украине,weak,1,помощ украин,word_start
+Помощь Украине,weak,1,70 млрд,word_start
+Помощь Украине,weak,1,вооружен,word_start
+Помощь Украине,weak,1,восстановлен украин,word_start
+Помощь Украине,weak,1,вступлен украин,word_start
+Помощь Украине,weak,1,кластер,word_start
+Мирные переговоры,strong,3,анкоридж,word_start
+Мирные переговоры,strong,3,абу-даби,word_start
+Мирные переговоры,strong,3,передач донбасса,word_start
+Мирные переговоры,weak,1,зеленск,word_start
+Мирные переговоры,weak,1,путин,word_start
+Мирные переговоры,weak,1,переговор,word_start
+Мирные переговоры,weak,1,прекращен войн,word_start
+Мирные переговоры,weak,1,мирн,word_start
+Мирные переговоры,weak,1,украин,word_start
+США и Трамп,strong,3,трамп,word_start
+США и Трамп,strong,3,марко рубио,word_start
+США и Трамп,strong,3,вэнс,word_start
+США и Трамп,strong,3,камала харрис,word_start
+США и Трамп,strong,3,truth social,word_start
+США и Трамп,strong,3,госдеп,word_start
+США и Трамп,weak,1,сша,whole_word
+США и Трамп,weak,1,бел дом,word_start
+США и Трамп,weak,1,конгресс,word_start
+США и Трамп,weak,1,сенат,word_start
+США и Трамп,weak,1,республиканц,word_start
+США и Трамп,weak,1,демократ,word_start
+США и Трамп,weak,1,вашингтон,word_start
+Евросоюз и НАТО,strong,3,фон дер ляйен,word_start
+Евросоюз и НАТО,strong,3,каллас,word_start
+Евросоюз и НАТО,strong,3,рютте,word_start
+Евросоюз и НАТО,strong,3,еврокомисс,word_start
+Евросоюз и НАТО,strong,3,саммит нато,word_start
+Евросоюз и НАТО,weak,1,евросоюз,word_start
+Евросоюз и НАТО,weak,1,нато,whole_word
+Евросоюз и НАТО,weak,1,брюссел,word_start
+Евросоюз и НАТО,weak,1,альянс,word_start
+Евросоюз и НАТО,weak,1,евроинтеграц,word_start
+Евросоюз и НАТО,weak,1,ядерн оруж,word_start
+Страны Европы,strong,3,стармер,word_start
+Страны Европы,strong,3,бернэм,word_start
+Страны Европы,strong,3,бернем,word_start
+Страны Европы,strong,3,макрон,word_start
+Страны Европы,strong,3,вадефуль,word_start
+Страны Европы,strong,3,штайнмайер,word_start
+Страны Европы,strong,3,орбан,word_start
+Страны Европы,strong,3,мадьяр,word_start
+Страны Европы,strong,3,навроцк,word_start
+Страны Европы,strong,3,мелони,word_start
+Страны Европы,weak,1,британ,word_start
+Страны Европы,weak,1,франц,word_start
+Страны Европы,weak,1,герман,word_start
+Страны Европы,weak,1,венгр,word_start
+Страны Европы,weak,1,польш,word_start
+Страны Европы,weak,1,итал,word_start
+Страны Европы,weak,1,испан,word_start
+Страны Европы,weak,1,лондон,word_start
+Страны Европы,weak,1,париж,word_start
+Страны Европы,weak,1,берлин,word_start
+Южный Кавказ,strong,3,пашинян,word_start
+Южный Кавказ,strong,3,алиев,word_start
+Южный Кавказ,strong,3,байрамов,word_start
+Южный Кавказ,strong,3,кобахидзе,word_start
+Южный Кавказ,strong,3,папуашвили,word_start
+Южный Кавказ,strong,3,карапетян,word_start
+Южный Кавказ,strong,3,царукян,word_start
+Южный Кавказ,strong,3,западн азербайджан,word_start
+Южный Кавказ,weak,1,азербайджан,word_start
+Южный Кавказ,weak,1,армен,word_start
+Южный Кавказ,weak,1,груз,word_start
+Южный Кавказ,weak,1,баку,word_start
+Южный Кавказ,weak,1,ереван,word_start
+Южный Кавказ,weak,1,тбилис,word_start
+Южный Кавказ,weak,1,южн кавказ,word_start
+Южный Кавказ,weak,1,стамбульск декларац,word_start
+Турция и Залив,strong,3,эрдоган,word_start
+Турция и Залив,strong,3,фидан,word_start
+Турция и Залив,strong,3,ас-сиси,word_start
+Турция и Залив,strong,3,шушинск декларац,word_start
+Турция и Залив,strong,3,mіt,word_start
+Турция и Залив,strong,3,mit,word_start
+Турция и Залив,weak,1,турц,word_start
+Турция и Залив,weak,1,анкар,word_start
+Турция и Залив,weak,1,саудовск,word_start
+Турция и Залив,weak,1,оаэ,whole_word
+Турция и Залив,weak,1,катар,word_start
+Турция и Залив,weak,1,оман,word_start
+Турция и Залив,weak,1,бахрейн,word_start
+Турция и Залив,weak,1,кувейт,word_start
+Турция и Залив,weak,1,егип,word_start
+Турция и Залив,weak,1,иордан,word_start
+Центральная Азия,strong,3,токаев,word_start
+Центральная Азия,strong,3,мирзиеев,word_start
+Центральная Азия,strong,3,жапаров,word_start
+Центральная Азия,strong,3,рахмон,word_start
+Центральная Азия,strong,3,бердымухамедов,word_start
+Центральная Азия,strong,3,карачаганак,word_start
+Центральная Азия,weak,1,казахстан,word_start
+Центральная Азия,weak,1,узбекистан,word_start
+Центральная Азия,weak,1,кыргызстан,word_start
+Центральная Азия,weak,1,таджикистан,word_start
+Центральная Азия,weak,1,туркменистан,word_start
+Центральная Азия,weak,1,астан,word_start
+Центральная Азия,weak,1,ташкент,word_start
+Центральная Азия,weak,1,бишкек,word_start
+Россия и санкции,strong,3,единая россия,word_start
+Россия и санкции,strong,3,кадыров,word_start
+Россия и санкции,strong,3,надеждин,word_start
+Россия и санкции,strong,3,памфилова,word_start
+Россия и санкции,strong,3,vfs global,word_start
+Россия и санкции,strong,3,тенев флот,word_start
+Россия и санкции,strong,3,одкб,word_start
+Россия и санкции,weak,1,путин,word_start
+Россия и санкции,weak,1,кремл,word_start
+Россия и санкции,weak,1,мид рф,word_start
+Россия и санкции,weak,1,санкц,word_start
+Россия и санкции,weak,1,шенген,word_start
+Россия и санкции,weak,1,виз,word_start
+Россия и санкции,weak,1,лукашенко,word_start
+Россия и санкции,weak,1,беларус,word_start
+Россия и санкции,weak,1,молдов,word_start
+Россия и санкции,weak,1,снг,word_start
+Китай и Азия,strong,3,ван и,word_start
+Китай и Азия,strong,3,си цзиньпин,word_start
+Китай и Азия,strong,3,ким чен,word_start
+Китай и Азия,strong,3,ким че,word_start
+Китай и Азия,strong,3,моди,word_start
+Китай и Азия,strong,3,исламабадск соглашен,word_start
+Китай и Азия,weak,1,кита,word_start
+Китай и Азия,weak,1,кнр,whole_word
+Китай и Азия,weak,1,пекин,word_start
+Китай и Азия,weak,1,тайван,word_start
+Китай и Азия,weak,1,пакистан,word_start
+Китай и Азия,weak,1,инд,word_start
+Китай и Азия,weak,1,япон,word_start
+Китай и Азия,weak,1,коре,word_start
+Китай и Азия,weak,1,венесуэл,word_start
+Китай и Азия,weak,1,аргентин,word_start
+Нефть и газ,strong,3,socar,word_start
+Нефть и газ,strong,3,энергошок,word_start
+Нефть и газ,strong,3,турецк поток,word_start
+Нефть и газ,strong,3,мецаморск аэс,word_start
+Нефть и газ,strong,3,аккую,word_start
+Нефть и газ,strong,3,мирн атом,word_start
+Нефть и газ,weak,1,нефт,word_start
+Нефть и газ,weak,1,газ,word_start
+Нефть и газ,weak,1,газопровод,word_start
+Нефть и газ,weak,1,аэс,whole_word
+Нефть и газ,weak,1,зелен энерг,word_start
+Нефть и газ,weak,1,баррел,word_start
+Нефть и газ,weak,1,углеводород,word_start
+Нефть и газ,weak,1,энергетик,word_start
+Транспортные коридоры,strong,3,срединн коридор,word_start
+Транспортные коридоры,strong,3,севморпут,word_start
+Транспортные коридоры,strong,3,северн морск,word_start
+Транспортные коридоры,strong,3,панамск канал,word_start
+Транспортные коридоры,strong,3,баку–тбилиси–карс,word_start
+Транспортные коридоры,weak,1,транзит,word_start
+Транспортные коридоры,weak,1,порт,word_start
+Транспортные коридоры,weak,1,актау,word_start
+Транспортные коридоры,weak,1,железн дорог,word_start
+Транспортные коридоры,weak,1,судоходств,word_start
+Транспортные коридоры,weak,1,логистик,word_start
+Транспортные коридоры,weak,1,коридор,word_start
+Торговля и пошлины,strong,3,торгов войн,word_start
+Торговля и пошлины,strong,3,россельхознадзор,word_start
+Торговля и пошлины,strong,3,алроса,word_start
+Торговля и пошлины,strong,3,преференциальн торговл,word_start
+Торговля и пошлины,weak,1,пошлин,word_start
+Торговля и пошлины,weak,1,тариф,word_start
+Торговля и пошлины,weak,1,товарооборот,word_start
+Торговля и пошлины,weak,1,экспорт,word_start
+Торговля и пошлины,weak,1,импорт,word_start
+Торговля и пошлины,weak,1,пшениц,word_start
+Торговля и пошлины,weak,1,алмаз,word_start
+Торговля и пошлины,weak,1,угол,word_start
+Торговля и пошлины,weak,1,золот,word_start
+Центробанки и инфляция,strong,3,набиуллин,word_start
+Центробанки и инфляция,strong,3,цифров рубл,word_start
+Центробанки и инфляция,strong,3,офз,whole_word
+Центробанки и инфляция,strong,3,бюджетн правил,word_start
+Центробанки и инфляция,strong,3,индекс pmi,word_start
+Центробанки и инфляция,weak,1,фрс,whole_word
+Центробанки и инфляция,weak,1,центробанк,word_start
+Центробанки и инфляция,weak,1,ключев ставк,word_start
+Центробанки и инфляция,weak,1,инфляц,word_start
+Центробанки и инфляция,weak,1,минфин,word_start
+Центробанки и инфляция,weak,1,облигац,word_start
+Центробанки и инфляция,weak,1,мвф,whole_word
+Центробанки и инфляция,weak,1,профицит,word_start
+Банки и инвестиции,strong,3,апоалим,word_start
+Банки и инвестиции,strong,3,дисконт,word_start
+Банки и инвестиции,strong,3,morgan stanley,word_start
+Банки и инвестиции,strong,3,s&amp;p 500,word_start
+Банки и инвестиции,weak,1,банк,word_start
+Банки и инвестиции,weak,1,инвестиц,word_start
+Банки и инвестиции,weak,1,раунд,word_start
+Банки и инвестиции,weak,1,ipo,whole_word
+Банки и инвестиции,weak,1,капитализац,word_start
+Банки и инвестиции,weak,1,венчур,word_start
+Банки и инвестиции,weak,1,фонд,word_start
+Банки и инвестиции,weak,1,акци,word_start
+Банки и инвестиции,weak,1,слиян,word_start
+Бизнес и маркетплейсы,strong,3,wildberries,word_start
+Бизнес и маркетплейсы,strong,3,ozon,word_start
+Бизнес и маркетплейсы,strong,3,селлер,word_start
+Бизнес и маркетплейсы,strong,3,супергаз,word_start
+Бизнес и маркетплейсы,weak,1,маркетплейс,word_start
+Бизнес и маркетплейсы,weak,1,розничн,word_start
+Бизнес и маркетплейсы,weak,1,продуктов сет,word_start
+Бизнес и маркетплейсы,weak,1,стартап,word_start
+Бизнес и маркетплейсы,weak,1,ретейл,word_start
+Бизнес и маркетплейсы,weak,1,компани,word_start
+Бизнес и маркетплейсы,weak,1,бизнес,word_start
+Недвижимость и налоги,strong,3,дира бе-анаха,word_start
+Недвижимость и налоги,strong,3,налогов реформ,word_start
+Недвижимость и налоги,strong,3,налогов управлен,word_start
+Недвижимость и налоги,strong,3,экологическ сбор,word_start
+Недвижимость и налоги,weak,1,квартир,word_start
+Недвижимость и налоги,weak,1,аренд,word_start
+Недвижимость и налоги,weak,1,застройк,word_start
+Недвижимость и налоги,weak,1,недвижимост,word_start
+Недвижимость и налоги,weak,1,жиль,word_start
+Недвижимость и налоги,weak,1,налог,word_start
+Недвижимость и налоги,weak,1,бензин,word_start
+Недвижимость и налоги,weak,1,подорож,word_start
+Биткоин и Ethereum,strong,3,биткоин,word_start
+Биткоин и Ethereum,strong,3,bitcoin,word_start
+Биткоин и Ethereum,strong,3,ethereum,word_start
+Биткоин и Ethereum,strong,3,эфириум,word_start
+Биткоин и Ethereum,strong,3,glamsterdam,word_start
+Биткоин и Ethereum,strong,3,glassnode,word_start
+Биткоин и Ethereum,strong,3,cryptoquant,word_start
+Биткоин и Ethereum,weak,1,btc,whole_word
+Биткоин и Ethereum,weak,1,eth,whole_word
+Биткоин и Ethereum,weak,1,кит,word_start
+Биткоин и Ethereum,weak,1,спотов спрос,word_start
+Биткоин и Ethereum,weak,1,газов модел,word_start
+Биткоин и Ethereum,weak,1,eip,whole_word
+Биткоин и Ethereum,weak,1,курс,word_start
+Альткоины и стейблкоины,strong,3,solana,word_start
+Альткоины и стейблкоины,strong,3,chainlink,word_start
+Альткоины и стейблкоины,strong,3,avalanche,word_start
+Альткоины и стейблкоины,strong,3,polygon,word_start
+Альткоины и стейблкоины,strong,3,стейблкоин,word_start
+Альткоины и стейблкоины,strong,3,usdt,word_start
+Альткоины и стейблкоины,strong,3,usdc,word_start
+Альткоины и стейблкоины,strong,3,rlusd,word_start
+Альткоины и стейблкоины,strong,3,альтсезон,word_start
+Альткоины и стейблкоины,strong,3,мемкоин,word_start
+Альткоины и стейблкоины,strong,3,alpenglow,word_start
+Альткоины и стейблкоины,weak,1,альткоин,word_start
+Альткоины и стейблкоины,weak,1,токен,word_start
+Альткоины и стейблкоины,weak,1,sol,whole_word
+Альткоины и стейблкоины,weak,1,circle,word_start
+Альткоины и стейблкоины,weak,1,ripple,word_start
+Альткоины и стейблкоины,weak,1,хардфорк,word_start
+Альткоины и стейблкоины,weak,1,блокчейн,word_start
+Биржи и трейдинг,strong,3,binance,word_start
+Биржи и трейдинг,strong,3,bitget,word_start
+Биржи и трейдинг,strong,3,kraken,word_start
+Биржи и трейдинг,strong,3,bitmart,word_start
+Биржи и трейдинг,strong,3,bitmex,word_start
+Биржи и трейдинг,strong,3,bithumb,word_start
+Биржи и трейдинг,strong,3,mexc,word_start
+Биржи и трейдинг,strong,3,coinbase,word_start
+Биржи и трейдинг,strong,3,max pain,word_start
+Биржи и трейдинг,strong,3,hyperliquid,word_start
+Биржи и трейдинг,weak,1,криптобирж,word_start
+Биржи и трейдинг,weak,1,фьючерс,word_start
+Биржи и трейдинг,weak,1,опцион,word_start
+Биржи и трейдинг,weak,1,дериватив,word_start
+Биржи и трейдинг,weak,1,ликвидац,word_start
+Биржи и трейдинг,weak,1,торгов бот,word_start
+Биржи и трейдинг,weak,1,шорт,word_start
+Биржи и трейдинг,weak,1,лонг,word_start
+Биржи и трейдинг,weak,1,cfd,whole_word
+ETF и майнинг,strong,3,биткоин-etf,word_start
+ETF и майнинг,strong,3,strategy,word_start
+ETF и майнинг,strong,3,bitmine,word_start
+ETF и майнинг,strong,3,mstr,word_start
+ETF и майнинг,strong,3,хешрейт,word_start
+ETF и майнинг,strong,3,майнинг,word_start
+ETF и майнинг,strong,3,poolin,word_start
+ETF и майнинг,weak,1,спотов etf,word_start
+ETF и майнинг,weak,1,приток,word_start
+ETF и майнинг,weak,1,отток,word_start
+ETF и майнинг,weak,1,резерв,word_start
+ETF и майнинг,weak,1,майнер,word_start
+ETF и майнинг,weak,1,сложност добыч,word_start
+DeFi и RWA,strong,3,defi,word_start
+DeFi и RWA,strong,3,defillama,word_start
+DeFi и RWA,strong,3,stusdt,word_start
+DeFi и RWA,strong,3,dtcc,word_start
+DeFi и RWA,strong,3,kalshi,word_start
+DeFi и RWA,strong,3,death bets,word_start
+DeFi и RWA,weak,1,rwa,whole_word
+DeFi и RWA,weak,1,токенизац,word_start
+DeFi и RWA,weak,1,токенизирован,word_start
+DeFi и RWA,weak,1,ончейн,word_start
+DeFi и RWA,weak,1,валидатор,word_start
+DeFi и RWA,weak,1,стейкинг,word_start
+DeFi и RWA,weak,1,рынк прогноз,word_start
+DeFi и RWA,weak,1,рынк предсказан,word_start
+Взломы и регулирование,strong,3,coldcard,word_start
+Взломы и регулирование,strong,3,ledger,word_start
+Взломы и регулирование,strong,3,keystone,word_start
+Взломы и регулирование,strong,3,paytaca,word_start
+Взломы и регулирование,strong,3,clarity act,word_start
+Взломы и регулирование,strong,3,fincen,word_start
+Взломы и регулирование,strong,3,cftc,word_start
+Взломы и регулирование,strong,3,wrench-атак,word_start
+Взломы и регулирование,strong,3,пылев атак,word_start
+Взломы и регулирование,strong,3,gram-кошел,word_start
+Взломы и регулирование,weak,1,взлом,word_start
+Взломы и регулирование,weak,1,кошел,word_start
+Взломы и регулирование,weak,1,приватн ключ,word_start
+Взломы и регулирование,weak,1,кроссчейн,word_start
+Взломы и регулирование,weak,1,aml,whole_word
+Взломы и регулирование,weak,1,отмыван,word_start
+Взломы и регулирование,weak,1,p2p,whole_word
+Взломы и регулирование,weak,1,скамер,word_start
+Модели ИИ,strong,3,openai,word_start
+Модели ИИ,strong,3,chatgpt,word_start
+Модели ИИ,strong,3,gpt-6,word_start
+Модели ИИ,strong,3,anthropic,word_start
+Модели ИИ,strong,3,claude,word_start
+Модели ИИ,strong,3,gemini,word_start
+Модели ИИ,strong,3,deepseek,word_start
+Модели ИИ,strong,3,kimi,word_start
+Модели ИИ,strong,3,minimax,word_start
+Модели ИИ,strong,3,openrouter,word_start
+Модели ИИ,strong,3,notebooklm,word_start
+Модели ИИ,weak,1,нейросет,word_start
+Модели ИИ,weak,1,ии-модел,word_start
+Модели ИИ,weak,1,токен,word_start
+Модели ИИ,weak,1,лимит,word_start
+Модели ИИ,weak,1,параметр,word_start
+Модели ИИ,weak,1,квот,word_start
+Модели ИИ,weak,1,альтман,word_start
+Модели ИИ,weak,1,амодеи,word_start
+Модели ИИ,weak,1,bytedance,word_start
+Модели ИИ,weak,1,tencent,word_start
+ИИ-агенты и вайбкодинг,strong,3,ии-агент,word_start
+ИИ-агенты и вайбкодинг,strong,3,ai-агент,word_start
+ИИ-агенты и вайбкодинг,strong,3,openclaw,word_start
+ИИ-агенты и вайбкодинг,strong,3,webmcp,word_start
+ИИ-агенты и вайбкодинг,strong,3,вайбкод,word_start
+ИИ-агенты и вайбкодинг,strong,3,вайб-код,word_start
+ИИ-агенты и вайбкодинг,strong,3,claude code,word_start
+ИИ-агенты и вайбкодинг,strong,3,codex,word_start
+ИИ-агенты и вайбкодинг,weak,1,агент,word_start
+ИИ-агенты и вайбкодинг,weak,1,mcp,whole_word
+ИИ-агенты и вайбкодинг,weak,1,программист,word_start
+ИИ-агенты и вайбкодинг,weak,1,код,word_start
+ИИ-агенты и вайбкодинг,weak,1,github,word_start
+ИИ-агенты и вайбкодинг,weak,1,разработчик,word_start
+ИИ-агенты и вайбкодинг,weak,1,автономн,word_start
+Генеративный контент,strong,3,runway,word_start
+Генеративный контент,strong,3,elevenlabs,word_start
+Генеративный контент,strong,3,heygen,word_start
+Генеративный контент,strong,3,worldclaw,word_start
+Генеративный контент,strong,3,ии-аватар,word_start
+Генеративный контент,strong,3,ии-блогер,word_start
+Генеративный контент,strong,3,ии-подкаст,word_start
+Генеративный контент,weak,1,генеративн,word_start
+Генеративный контент,weak,1,3d-мир,word_start
+Генеративный контент,weak,1,3d-модел,word_start
+Генеративный контент,weak,1,микросериал,word_start
+Генеративный контент,weak,1,аватар,word_start
+Генеративный контент,weak,1,трек,word_start
+Генеративный контент,weak,1,книг,word_start
+Генеративный контент,weak,1,реклам,word_start
+Безопасность ИИ,strong,3,skillspector,word_start
+Безопасность ИИ,strong,3,flashprove,word_start
+Безопасность ИИ,strong,3,промпт-инъекц,word_start
+Безопасность ИИ,strong,3,adversarial distillation,word_start
+Безопасность ИИ,strong,3,alignment,word_start
+Безопасность ИИ,strong,3,circuit breaker,word_start
+Безопасность ИИ,weak,1,безопасност ии,word_start
+Безопасность ИИ,weak,1,уязвимост,word_start
+Безопасность ИИ,weak,1,регулирован ии,word_start
+Безопасность ИИ,weak,1,авторск прав,word_start
+Безопасность ИИ,weak,1,sony music,word_start
+Безопасность ИИ,weak,1,дистилляц,word_start
+Безопасность ИИ,weak,1,слежк,word_start
+Робототехника,strong,3,гуманоид,word_start
+Робототехника,strong,3,optimus,word_start
+Робототехника,strong,3,unitree,word_start
+Робототехника,strong,3,figure ai,word_start
+Робототехника,strong,3,isaac lab,word_start
+Робототехника,strong,3,baymaxskin,word_start
+Робототехника,strong,3,gen-1.5,word_start
+Робототехника,weak,1,робот,word_start
+Робототехника,weak,1,симуляц,word_start
+Робототехника,weak,1,привод,word_start
+Робототехника,weak,1,редуктор,word_start
+Робототехника,weak,1,эмбодид,word_start
+Робототехника,weak,1,embodied,word_start
+Чипы и Бигтех,strong,3,nvidia,word_start
+Чипы и Бигтех,strong,3,хуанг,word_start
+Чипы и Бигтех,strong,3,tsmc,word_start
+Чипы и Бигтех,strong,3,vision pro,word_start
+Чипы и Бигтех,strong,3,siri,word_start
+Чипы и Бигтех,strong,3,тим кук,word_start
+Чипы и Бигтех,strong,3,цукерберг,word_start
+Чипы и Бигтех,strong,3,илон маск,word_start
+Чипы и Бигтех,strong,3,spacex,word_start
+Чипы и Бигтех,strong,3,tesla,word_start
+Чипы и Бигтех,strong,3,microsoft 365,word_start
+Чипы и Бигтех,weak,1,apple,word_start
+Чипы и Бигтех,weak,1,meta,word_start
+Чипы и Бигтех,weak,1,microsoft,word_start
+Чипы и Бигтех,weak,1,полупроводник,word_start
+Чипы и Бигтех,weak,1,дата-центр,word_start
+Чипы и Бигтех,weak,1,цод,whole_word
+Чипы и Бигтех,weak,1,чип,word_start
+Кибербезопасность и мессенджеры,strong,3,кибербезопасност,word_start
+Кибербезопасность и мессенджеры,strong,3,handala,word_start
+Кибербезопасность и мессенджеры,strong,3,kalypta,word_start
+Кибербезопасность и мессенджеры,strong,3,павел дуров,word_start
+Кибербезопасность и мессенджеры,strong,3,дуров,word_start
+Кибербезопасность и мессенджеры,strong,3,мини-приложен,word_start
+Кибербезопасность и мессенджеры,strong,3,uae pass,word_start
+Кибербезопасность и мессенджеры,weak,1,хакер,word_start
+Кибербезопасность и мессенджеры,weak,1,эксплойт,word_start
+Кибербезопасность и мессенджеры,weak,1,уязвимост,word_start
+Кибербезопасность и мессенджеры,weak,1,telegram,word_start
+Кибербезопасность и мессенджеры,weak,1,whatsapp,word_start
+Кибербезопасность и мессенджеры,weak,1,мах,whole_word
+Кибербезопасность и мессенджеры,weak,1,биометр,word_start
+Кибербезопасность и мессенджеры,weak,1,цифровизац,word_start
+Кибербезопасность и мессенджеры,weak,1,домен .ai,word_start
+Битуах Леуми,strong,3,битуах леуми,word_start
+Битуах Леуми,strong,3,дом престарел,word_start
+Битуах Леуми,strong,3,организац 121,word_start
+Битуах Леуми,strong,3,мифаль пайс,word_start
+Битуах Леуми,weak,1,пособ,word_start
+Битуах Леуми,weak,1,пенсионер,word_start
+Битуах Леуми,weak,1,пожил,word_start
+Битуах Леуми,weak,1,инвалидн,word_start
+Битуах Леуми,weak,1,взнос,word_start
+Битуах Леуми,weak,1,домохозяйк,word_start
+Битуах Леуми,weak,1,бездомн,word_start
+Битуах Леуми,weak,1,джекпот,word_start
+Трудовые права,strong,3,дмей авраа,word_start
+Трудовые права,strong,3,гистадрут,word_start
+Трудовые права,strong,3,министерств труда,word_start
+Трудовые права,weak,1,оздоровительн,word_start
+Трудовые права,weak,1,забастовк,word_start
+Трудовые права,weak,1,работодател,word_start
+Трудовые права,weak,1,коллективн соглашен,word_start
+Трудовые права,weak,1,профсоюз,word_start
+Трудовые права,weak,1,увольнен,word_start
+Медицина и здоровье,strong,3,больничн касс,word_start
+Медицина и здоровье,strong,3,маккаби,word_start
+Медицина и здоровье,strong,3,эбол,word_start
+Медицина и здоровье,strong,3,вирус денге,word_start
+Медицина и здоровье,strong,3,orchestra bio,word_start
+Медицина и здоровье,strong,3,rosalind,word_start
+Медицина и здоровье,strong,3,car-t,word_start
+Медицина и здоровье,weak,1,врач,word_start
+Медицина и здоровье,weak,1,больниц,word_start
+Медицина и здоровье,weak,1,минздрав,word_start
+Медицина и здоровье,weak,1,лекарств,word_start
+Медицина и здоровье,weak,1,скор помощ,word_start
+Медицина и здоровье,weak,1,антител,word_start
+Медицина и здоровье,weak,1,эпидем,word_start
+Медицина и здоровье,weak,1,клиник,word_start
+Медицина и здоровье,weak,1,экг,whole_word
+Транспорт и авиация,strong,3,бен-гурион,word_start
+Транспорт и авиация,strong,3,el al,word_start
+Транспорт и авиация,strong,3,israir,word_start
+Транспорт и авиация,strong,3,arkia,word_start
+Транспорт и авиация,strong,3,flydubai,word_start
+Транспорт и авиация,strong,3,электровелосипед,word_start
+Транспорт и авиация,strong,3,камер контроля шума,word_start
+Транспорт и авиация,weak,1,общественн транспорт,word_start
+Транспорт и авиация,weak,1,автобус,word_start
+Транспорт и авиация,weak,1,скоростн полос,word_start
+Транспорт и авиация,weak,1,авиарейс,word_start
+Транспорт и авиация,weak,1,авиасообщен,word_start
+Транспорт и авиация,weak,1,аэропорт,word_start
+Транспорт и авиация,weak,1,штраф,word_start
+Транспорт и авиация,weak,1,проезд,word_start
+Миграция и документы,strong,3,народонаселен и миграц,word_start
+Миграция и документы,strong,3,миграционн баланс,word_start
+Миграция и документы,strong,3,репатриант,word_start
+Миграция и документы,strong,3,загранпаспорт,word_start
+Миграция и документы,weak,1,алия,word_start
+Миграция и документы,weak,1,покинули израиль,word_start
+Миграция и документы,weak,1,уехали из израиля,word_start
+Миграция и документы,weak,1,цсб,whole_word
+Миграция и документы,weak,1,гражданств,word_start
+Миграция и документы,weak,1,выдворил,word_start
+Миграция и документы,weak,1,мигрант,word_start
+Образование и иврит,strong,3,разговорн иврит,word_start
+Образование и иврит,strong,3,ульпан,word_start
+Образование и иврит,strong,3,ai summer camp,word_start
+Образование и иврит,strong,3,nebius academy,word_start
+Образование и иврит,strong,3,совет по высш образован,word_start
+Образование и иврит,weak,1,школ,word_start
+Образование и иврит,weak,1,университет,word_start
+Образование и иврит,weak,1,студент,word_start
+Образование и иврит,weak,1,учител,word_start
+Образование и иврит,weak,1,иврит,word_start
+Образование и иврит,weak,1,образован,word_start
+Образование и иврит,weak,1,гарвард,word_start
+Криминал и теракты,strong,3,теракт,word_start
+Криминал и теракты,strong,3,хават гилад,word_start
+Криминал и теракты,strong,3,набу,word_start
+Криминал и теракты,strong,3,антитеррористич,word_start
+Криминал и теракты,strong,3,игил,word_start
+Криминал и теракты,weak,1,стрельб,word_start
+Криминал и теракты,weak,1,убийств,word_start
+Криминал и теракты,weak,1,нападен,word_start
+Криминал и теракты,weak,1,полиц,word_start
+Криминал и теракты,weak,1,уголовн дел,word_start
+Криминал и теракты,weak,1,коррупц,word_start
+Криминал и теракты,weak,1,задержан,word_start
+Криминал и теракты,weak,1,арест,word_start
+Криминал и теракты,weak,1,мошенничеств,word_start
+Криминал и теракты,weak,1,приговор,word_start
+Протесты и права,strong,3,антисемит,word_start
+Протесты и права,strong,3,иноагент,word_start
+Протесты и права,strong,3,экстремистск символик,word_start
+Протесты и права,strong,3,амнист,word_start
+Протесты и права,weak,1,протест,word_start
+Протесты и права,weak,1,демонстрац,word_start
+Протесты и права,weak,1,пикет,word_start
+Протесты и права,weak,1,беспорядк,word_start
+Протесты и права,weak,1,перекрыл дорог,word_start
+Протесты и права,weak,1,ненавист,word_start
+Протесты и права,weak,1,права человек,word_start
+Погода и ЧС,strong,3,прогноз погоды,word_start
+Погода и ЧС,strong,3,зимнее время,word_start
+Погода и ЧС,strong,3,аномальн жар,word_start
+Погода и ЧС,strong,3,извержен вулкан,word_start
+Погода и ЧС,strong,3,железнодорожн катастроф,word_start
+Погода и ЧС,weak,1,тайфун,word_start
+Погода и ЧС,weak,1,землетрясен,word_start
+Погода и ЧС,weak,1,наводнен,word_start
+Погода и ЧС,weak,1,шторм,word_start
+Погода и ЧС,weak,1,крушен,word_start
+Погода и ЧС,weak,1,обрушен,word_start
+Погода и ЧС,weak,1,пожар,word_start
+Погода и ЧС,weak,1,взрыв,word_start
+Погода и ЧС,weak,1,дожд,word_start
+Погода и ЧС,weak,1,облачност,word_start
+Театр и концерты,strong,3,театр алеф,word_start
+Театр и концерты,strong,3,кремулятор,word_start
+Театр и концерты,strong,3,катамадзе,word_start
+Театр и концерты,strong,3,шаов,word_start
+Театр и концерты,strong,3,аль бано,word_start
+Театр и концерты,strong,3,сафина,word_start
+Театр и концерты,strong,3,клейзмер,word_start
+Театр и концерты,strong,3,холодное сердце,word_start
+Театр и концерты,weak,1,спектакл,word_start
+Театр и концерты,weak,1,театр,word_start
+Театр и концерты,weak,1,концерт,word_start
+Театр и концерты,weak,1,джаз,word_start
+Театр и концерты,weak,1,оркестр,word_start
+Театр и концерты,weak,1,рок-хит,word_start
+Театр и концерты,weak,1,трибьют,word_start
+Театр и концерты,weak,1,билет,word_start
+Театр и концерты,weak,1,премьер,word_start
+Стендап и кино,strong,3,открыт микрофон,word_start
+Стендап и кино,strong,3,слепаков,word_start
+Стендап и кино,strong,3,губерман,word_start
+Стендап и кино,strong,3,шендерович,word_start
+Стендап и кино,strong,3,ургант,word_start
+Стендап и кино,strong,3,шифрин,word_start
+Стендап и кино,strong,3,балагов,word_start
+Стендап и кино,strong,3,кинофестивал,word_start
+Стендап и кино,weak,1,стендап,word_start
+Стендап и кино,weak,1,комик,word_start
+Стендап и кино,weak,1,фильм,word_start
+Стендап и кино,weak,1,кино,word_start
+Стендап и кино,weak,1,показ,word_start
+Стендап и кино,weak,1,выставк,word_start
+Стендап и кино,weak,1,лекц,word_start
+Стендап и кино,weak,1,презентац книг,word_start
+Стендап и кино,weak,1,музей,word_start
+Походы и комьюнити,strong,3,эйн-ход,word_start
+Походы и комьюнити,strong,3,парк кишон,word_start
+Походы и комьюнити,strong,3,мойше хаус,word_start
+Походы и комьюнити,strong,3,шиши шабат,word_start
+Походы и комьюнити,strong,3,bekesher,word_start
+Походы и комьюнити,strong,3,большой поход,word_start
+Походы и комьюнити,weak,1,прогулк,word_start
+Походы и комьюнити,weak,1,поход,word_start
+Походы и комьюнити,weak,1,экскурс,word_start
+Походы и комьюнити,weak,1,кинерет,word_start
+Походы и комьюнити,weak,1,мастер-класс,word_start
+Походы и комьюнити,weak,1,мафи,word_start
+Походы и комьюнити,weak,1,комьюнити,word_start
+Походы и комьюнити,weak,1,вечеринк,word_start
+Походы и комьюнити,weak,1,хайф,word_start
+Еврейские традиции,strong,3,hanukkah,word_start
+Еврейские традиции,strong,3,ханук,word_start
+Еврейские традиции,strong,3,рош ха-шана,word_start
+Еврейские традиции,strong,3,рош а-шана,word_start
+Еврейские традиции,strong,3,йом-кипур,word_start
+Еврейские традиции,strong,3,йом кипур,word_start
+Еврейские традиции,strong,3,суккот,word_start
+Еврейские традиции,strong,3,элуль,word_start
+Еврейские традиции,strong,3,девят ава,word_start
+Еврейские традиции,strong,3,танах,word_start
+Еврейские традиции,strong,3,еврейскиесудьб,word_start
+Еврейские традиции,weak,1,еврейск,word_start
+Еврейские традиции,weak,1,синагог,word_start
+Еврейские традиции,weak,1,хануки,word_start
+Еврейские традиции,weak,1,суфганийот,word_start
+Еврейские традиции,weak,1,уман,word_start
+Еврейские традиции,weak,1,катастроф,word_start
+Еврейские традиции,weak,1,шаббат,word_start
+Наука и спорт,strong,3,ufc,whole_word
+Наука и спорт,strong,3,cospar,word_start
+Наука и спорт,strong,3,созвездие тяньву,word_start
+Наука и спорт,strong,3,квантов компьютер,word_start
+Наука и спорт,strong,3,стирлинг,word_start
+Наука и спорт,strong,3,зуб мамонта,word_start
+Наука и спорт,weak,1,спутник,word_start
+Наука и спорт,weak,1,орбит,word_start
+Наука и спорт,weak,1,космос,word_start
+Наука и спорт,weak,1,starlink,word_start
+Наука и спорт,weak,1,квантов,word_start
+Наука и спорт,weak,1,футбол,word_start
+Наука и спорт,weak,1,мма,whole_word
+Наука и спорт,weak,1,турнир,word_start
+Наука и спорт,weak,1,олимпийск,word_start
+Наука и спорт,weak,1,учёные,word_start
+Дайджесты и интервью,strong,3,главное к утру,word_start
+Дайджесты и интервью,strong,3,деконструкция,word_start
+Дайджесты и интервью,strong,3,неделька,word_start
+Дайджесты и интервью,strong,3,живой гвоздь,word_start
+Дайджесты и интервью,strong,3,интересные материалы за,word_start
+Дайджесты и интервью,strong,3,воскресн дайджест,word_start
+Дайджесты и интервью,weak,1,дайджест,word_start
+Дайджесты и интервью,weak,1,интервью,word_start
+Дайджесты и интервью,weak,1,стрим,word_start
+Дайджесты и интервью,weak,1,эфир,word_start
+Дайджесты и интервью,weak,1,youtube,word_start
+Дайджесты и интервью,weak,1,программа,word_start
+Дайджесты и интервью,weak,1,итоги недел,word_start
+СМИ и реклама,strong,3,addlist,word_start
+СМИ и реклама,strong,3,#реклама,word_start
+СМИ и реклама,strong,3,#партнерский,word_start
+СМИ и реклама,strong,3,гаарец,word_start
+СМИ и реклама,strong,3,14-м каналу,word_start
+СМИ и реклама,strong,3,военн цензур,word_start
+СМИ и реклама,strong,3,нужны бусты,word_start
+СМИ и реклама,weak,1,папк канал,word_start
+СМИ и реклама,weak,1,рекомендуем канал,word_start
+СМИ и реклама,weak,1,дезинформац,word_start
+СМИ и реклама,weak,1,пропаганд,word_start
+СМИ и реклама,weak,1,фейк,word_start
+СМИ и реклама,weak,1,конспиролог,word_start
+СМИ и реклама,weak,1,журналист,word_start
+СМИ и реклама,weak,1,подписывайтес,word_start

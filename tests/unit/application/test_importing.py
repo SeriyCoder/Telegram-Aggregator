@@ -588,3 +588,86 @@ def test_unavailable_extra_folder_is_reported_without_stopping_others(
     assert report.files[0].error_category == "directory_unavailable"
     assert str(missing) not in repr(report)
     assert missing.name not in repr(report)
+
+
+def test_excluded_channel_export_is_counted_but_not_saved_or_journaled(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.adapters.telegram_export.inbox import sha256_file
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    allowed = inbox / "allowed.json"
+    excluded = inbox / "excluded.json"
+    allowed.write_text(_channel_document(111, "Alpha"), encoding="utf-8")
+    excluded.write_text(_channel_document(222, "Beta"), encoding="utf-8")
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+
+    report = import_export_inbox(
+        repository, inbox, excluded_source_ids=frozenset({"222"})
+    )
+
+    assert [item.status for item in report.files] == ["imported"]
+    assert report.excluded_files == 1
+    assert {source.telegram_id for source in repository.list_sources()} == {"111"}
+    assert not repository.has_imported_export(sha256_file(excluded))
+    assert repository.has_imported_export(sha256_file(allowed))
+
+
+def test_excluded_exports_do_not_consume_the_fifty_file_limit(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    for index in range(5):
+        (inbox / f"a{index}.json").write_text(
+            _channel_document(222, "Excluded"), encoding="utf-8"
+        )
+    for index in range(50):
+        (inbox / f"b{index:02}.json").write_text(
+            _channel_document(3000 + index, f"Channel {index}"), encoding="utf-8"
+        )
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+
+    report = import_export_inbox(
+        repository, inbox, excluded_source_ids=frozenset({"222"})
+    )
+
+    assert len(report.files) == 50
+    assert report.remaining_count == 0
+    assert report.excluded_files == 5
+
+
+def test_selected_sources_limit_import_to_exact_channels(tmp_path: Path) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.adapters.telegram_export.inbox import sha256_file
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "alpha.json").write_text(_channel_document(111, "Alpha"), "utf-8")
+    other = inbox / "beta.json"
+    other.write_text(_channel_document(222, "Beta"), "utf-8")
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+
+    report = import_export_inbox(
+        repository, inbox, selected_source_ids=frozenset({"111"})
+    )
+
+    assert [item.status for item in report.files] == ["imported"]
+    assert {source.telegram_id for source in repository.list_sources()} == {"111"}
+    assert not repository.has_imported_export(sha256_file(other))

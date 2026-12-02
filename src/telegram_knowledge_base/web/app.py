@@ -2,10 +2,12 @@
 # ruff: noqa: B008
 
 import logging
+import math
 import secrets
+import sys
 from collections.abc import Iterable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread
 from typing import Any, Literal, cast
@@ -22,6 +24,15 @@ from telegram_knowledge_base.adapters.desktop.folder_dialog import (
     FolderDialog,
     FolderDialogBusy,
     FolderDialogUnavailable,
+)
+from telegram_knowledge_base.adapters.desktop.windows_schedule import (
+    ScheduleStatus,
+    ScheduleUnavailable,
+    WindowsTaskScheduler,
+)
+from telegram_knowledge_base.adapters.jobs.runner import (
+    KnowledgeJobBusy,
+    KnowledgeJobRunner,
 )
 from telegram_knowledge_base.adapters.storage.lock import AccountInUse, AccountLock
 from telegram_knowledge_base.adapters.storage.repository import Repository
@@ -100,7 +111,10 @@ from telegram_knowledge_base.domain.models import (
     ImportJobState,
     ImportJobStatus,
     ImportProgress,
+    KnowledgeJobMode,
     PostQuery,
+    SchedulerFrequency,
+    SchedulerSettings,
     SourceDeletionSummary,
     TaggingRun,
 )
@@ -121,6 +135,7 @@ _CSRF_COOKIE = "csrf"
 _SESSION_SECONDS = int(DEFAULT_SESSION_TTL.total_seconds())
 _REMEMBERED_SESSION_SECONDS = int(REMEMBERED_SESSION_TTL.total_seconds())
 _ACTIVE_IMPORT_STATUSES = frozenset({"queued", "running", "cancel_requested"})
+_ACTIVE_KNOWLEDGE_STATUSES = frozenset({"queued", "running", "cancel_requested"})
 _LOGGER = logging.getLogger(__name__)
 _PACKAGE = Path(__file__).resolve().parent
 _EXPECTED_ORIGIN = "http://127.0.0.1:8765"
@@ -215,6 +230,32 @@ def _import_status_label(state: ImportJobState | None, has_candidates: bool) -> 
     return "Импорт завершён."
 
 
+def _scheduler_attention(store: Repository, now: datetime) -> bool:
+    times = store.get_scheduler_check_times()
+    if times.last_full_check_at is None:
+        return True
+    try:
+        checked = datetime.fromisoformat(
+            times.last_full_check_at.replace("Z", "+00:00")
+        )
+    except ValueError:
+        return True
+    settings = store.get_scheduler_settings()
+    return now.astimezone(UTC) - checked.astimezone(UTC) >= timedelta(
+        minutes=settings.frequency.minutes
+    )
+
+
+def _local_time_label(value: str | None) -> str:
+    if value is None:
+        return "Ещё не проверяли"
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return "Время недоступно"
+    return parsed.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     current = settings or load_settings()
     current.inbox_dir.mkdir(parents=True, exist_ok=True)
@@ -227,9 +268,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.last_hashtag_report = None
     app.state.tagging_engine = LocalTaggingEngine()
     app.state.folder_picker = FolderDialog()
+    python_executable = Path(sys.executable)
+    if python_executable.name.casefold() == "python.exe":
+        pythonw = python_executable.with_name("pythonw.exe")
+        if pythonw.is_file():
+            python_executable = pythonw
+    app.state.task_scheduler = WindowsTaskScheduler(
+        python_executable=python_executable,
+        data_dir=current.data_dir,
+    )
+    app.state.knowledge_runner = KnowledgeJobRunner(
+        app.state.repository, app.state.tagging_engine, current.data_dir
+    )
     _recover_interrupted_import(
         app.state.repository, current.data_dir / "inbox-import.lock"
     )
+    app.state.knowledge_runner.recover_interrupted()
     templates = Jinja2Templates(directory=str(_PACKAGE / "templates"))
 
     def run_import_job(lock: AccountLock, job_id: str, cancel_event: Event) -> None:
@@ -386,6 +440,97 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "history": feed_history_state(store),
                 "filter_notice": notice,
                 "unavailable_filter": unavailable,
+                "scheduler_attention": _scheduler_attention(
+                    store, datetime.now().astimezone()
+                ),
+            },
+        )
+        response.status_code = status_code
+        return response
+
+    def scheduler_response(
+        request: Request,
+        store: Repository,
+        *,
+        error: str | None = None,
+        status_code: int = 200,
+    ) -> Response:
+        settings = store.get_scheduler_settings()
+        try:
+            schedule = app.state.task_scheduler.status(
+                settings.frequency, datetime.now().astimezone()
+            )
+        except ScheduleUnavailable:
+            schedule = ScheduleStatus("mismatch", None)
+        job = store.get_knowledge_job_state()
+        attention = _scheduler_attention(store, datetime.now().astimezone())
+        schedule_label = (
+            "Работает"
+            if job is not None and job.status in _ACTIVE_KNOWLEDGE_STATUSES
+            else "Требует внимания"
+            if settings.enabled and schedule.state != "ready"
+            else "Включён"
+            if settings.enabled
+            else "Выключен"
+        )
+        response = content_response(
+            request,
+            templates,
+            "scheduler.html",
+            {
+                "settings": settings,
+                "frequencies": list(SchedulerFrequency),
+                "modes": list(KnowledgeJobMode),
+                "sources": store.list_sources(),
+                "exclusions": store.list_scheduler_exclusions(),
+                "excluded_ids": {
+                    item.telegram_id for item in store.list_scheduler_exclusions()
+                },
+                "job": job,
+                "job_active": (
+                    job is not None and job.status in _ACTIVE_KNOWLEDGE_STATUSES
+                ),
+                "times": store.get_scheduler_check_times(),
+                "last_full_label": _local_time_label(
+                    store.get_scheduler_check_times().last_full_check_at
+                ),
+                "last_new_label": _local_time_label(
+                    store.get_scheduler_check_times().last_new_data_at
+                ),
+                "source_checks": [
+                    {
+                        "telegram_id": source.telegram_id,
+                        "title": source.title,
+                        "enabled": source.enabled,
+                        "last_checked_label": _local_time_label(source.last_checked_at),
+                        "last_imported_label": _local_time_label(
+                            source.last_imported_at
+                        ),
+                        "latest_published_label": (
+                            _local_time_label(source.latest_published_at)
+                            if source.latest_published_at is not None
+                            else "Нет сохранённых публикаций"
+                        ),
+                    }
+                    for source in store.list_source_check_summaries()
+                ],
+                "source_ids": {source.telegram_id for source in store.list_sources()},
+                "schedule": schedule,
+                "schedule_label": schedule_label,
+                "attention": attention
+                or (job is not None and job.status == "interrupted"),
+                "next_run_label": (
+                    schedule.next_run_at.strftime("%Y-%m-%d %H:%M")
+                    if schedule.next_run_at is not None
+                    else "Пока не запланирован"
+                ),
+                "has_exports": inbox_has_candidates(store, current.inbox_dir),
+                "import_directories": store.list_import_directories(),
+                "import_directory_names": [
+                    Path(item.path).name for item in store.list_import_directories()
+                ],
+                "scheduler_error": error,
+                "scheduler_attention": attention,
             },
         )
         response.status_code = status_code
@@ -1427,10 +1572,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         secure_form(request, csrf_token)
         selected_sources = list(dict.fromkeys(source_ids or []))
         try:
-            report = process_saved_hashtags(store, selected_sources)
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                report = process_saved_hashtags(store, selected_sources)
         except ValueError:
             raise HTTPException(
                 status_code=400, detail="Select at least one source."
+            ) from None
+        except AccountInUse:
+            raise HTTPException(
+                status_code=409, detail="Knowledge processing is already running."
             ) from None
         app.state.last_hashtag_report = report
         return RedirectResponse(
@@ -1475,19 +1625,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             selected_sources.append(source_id)
         if not selected_sources:
             raise HTTPException(status_code=400, detail="Select at least one source.")
-        for selected_source in selected_sources:
-            analyze_source_tags(
-                store,
-                app.state.tagging_engine,
-                selected_source,
-                minimum_confidence,
-                minimum_suggestion_coverage,
-                include_suggestions=analysis_target == "suggestions",
-                include_assignments=analysis_target == "assignments",
-                assignment_scope=cast(
-                    Literal["untagged", "lt2", "lt3", "all"], assignment_scope
-                ),
-            )
+        try:
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                for selected_source in selected_sources:
+                    analyze_source_tags(
+                        store,
+                        app.state.tagging_engine,
+                        selected_source,
+                        minimum_confidence,
+                        minimum_suggestion_coverage,
+                        include_suggestions=analysis_target == "suggestions",
+                        include_assignments=analysis_target == "assignments",
+                        assignment_scope=cast(
+                            Literal["untagged", "lt2", "lt3", "all"],
+                            assignment_scope,
+                        ),
+                    )
+        except AccountInUse:
+            raise HTTPException(
+                status_code=409, detail="Knowledge processing is already running."
+            ) from None
         return RedirectResponse(
             _tag_catalog_url(
                 analysis_target,
@@ -1605,14 +1762,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         secure_form(request, csrf_token)
         try:
-            run = next(
-                (run for run in store.list_tagging_runs() if run.id == run_id),
-                None,
-            )
-            if run is None:
-                raise ValueError("The selected tagging run does not exist.")
-            run_scope = run.assignment_scope
-            apply_tagging_run(store, run_id)
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                run = next(
+                    (run for run in store.list_tagging_runs() if run.id == run_id),
+                    None,
+                )
+                if run is None:
+                    raise ValueError("The selected tagging run does not exist.")
+                run_scope = run.assignment_scope
+                apply_tagging_run(store, run_id)
+        except AccountInUse:
+            raise HTTPException(
+                status_code=409, detail="Knowledge processing is already running."
+            ) from None
         except ValueError:
             raise HTTPException(
                 status_code=400, detail="Invalid assignment run."
@@ -1744,6 +1906,264 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request, store: Repository = Depends(authenticated)
     ) -> Response:
         return sources_response(request, store)
+
+    @app.get("/scheduler", response_class=HTMLResponse)
+    def scheduler_get(
+        request: Request, store: Repository = Depends(authenticated)
+    ) -> Response:
+        return scheduler_response(request, store)
+
+    @app.get("/scheduler/status")
+    def scheduler_status(
+        store: Repository = Depends(authenticated),
+    ) -> JSONResponse:
+        state = store.get_knowledge_job_state()
+        status = state.status if state else "idle"
+        if (
+            state
+            and state.status in {"queued", "running", "cancel_requested"}
+            and store.knowledge_job_cancellation_requested(state.job_id)
+        ):
+            status = "cancel_requested"
+        payload: dict[str, int | str | None] = {
+            "status": status,
+            "stage": state.stage if state else "idle",
+            "origin": state.origin if state else "manual",
+            "total_bytes": state.total_bytes if state else 0,
+            "completed_bytes": state.completed_bytes if state else 0,
+            "total_files": state.total_files if state else 0,
+            "completed_files": state.completed_files if state else 0,
+            "imported_files": state.imported_files if state else 0,
+            "excluded_files": state.excluded_files if state else 0,
+            "error_files": state.error_files if state else 0,
+            "remaining_files": state.remaining_files if state else 0,
+            "new_posts": state.new_posts if state else 0,
+            "sources_processed": state.sources_processed if state else 0,
+            "source_errors": state.source_errors if state else 0,
+            "suggestions": state.suggestions if state else 0,
+            "applied_assignments": state.applied_assignments if state else 0,
+            "error_category": state.error_category if state else None,
+        }
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    @app.post("/scheduler/settings")
+    def scheduler_settings_save(
+        request: Request,
+        frequency: str = Form(),
+        mode: str = Form(),
+        minimum_confidence: float = Form(0.65),
+        minimum_suggestion_coverage: float = Form(0.05),
+        excluded_sources: list[str] | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            selected_frequency = SchedulerFrequency(frequency)
+            selected_mode = KnowledgeJobMode(mode)
+        except ValueError:
+            return scheduler_response(
+                request, store, error="Проверьте частоту и режим.", status_code=400
+            )
+        if (
+            not math.isfinite(minimum_confidence)
+            or not 0 <= minimum_confidence <= 1
+            or not math.isfinite(minimum_suggestion_coverage)
+            or not 0 <= minimum_suggestion_coverage <= 1
+        ):
+            return scheduler_response(
+                request, store, error="Пороги должны быть от 0 до 1.", status_code=400
+            )
+        selected_exclusions = list(dict.fromkeys(excluded_sources or []))
+        if any(not source_id.strip() for source_id in selected_exclusions):
+            return scheduler_response(
+                request,
+                store,
+                error="Список исключений содержит неверный канал.",
+                status_code=400,
+            )
+        current_settings = store.get_scheduler_settings()
+        reschedule = (
+            current_settings.enabled
+            and selected_frequency is not current_settings.frequency
+        )
+        if reschedule:
+            store.set_schedule_enabled(False)
+        updated = SchedulerSettings(
+            enabled=current_settings.enabled and not reschedule,
+            frequency=selected_frequency,
+            mode=selected_mode,
+            minimum_confidence=minimum_confidence,
+            minimum_suggestion_coverage=minimum_suggestion_coverage,
+        )
+        try:
+            store.save_scheduler_settings(updated)
+            store.set_scheduler_exclusions(selected_exclusions)
+        except ValueError:
+            return scheduler_response(
+                request, store, error="Не удалось сохранить настройки.", status_code=400
+            )
+        if reschedule:
+            try:
+                app.state.task_scheduler.register(selected_frequency)
+            except ScheduleUnavailable:
+                return scheduler_response(
+                    request,
+                    store,
+                    error=(
+                        "Настройки сохранены, но расписание осталось выключенным. "
+                        "Повторите подключение задания Windows."
+                    ),
+                    status_code=503,
+                )
+            store.set_schedule_enabled(True)
+        return RedirectResponse("/scheduler", status_code=303)
+
+    @app.post("/scheduler/enable")
+    def scheduler_enable(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        settings = store.get_scheduler_settings()
+        store.set_schedule_enabled(False)
+        try:
+            app.state.task_scheduler.register(settings.frequency)
+        except ScheduleUnavailable:
+            return scheduler_response(
+                request,
+                store,
+                error=(
+                    "Не удалось включить расписание Windows. "
+                    "Проверьте доступ и повторите."
+                ),
+                status_code=503,
+            )
+        store.set_schedule_enabled(True)
+        return RedirectResponse("/scheduler", status_code=303)
+
+    @app.post("/scheduler/disable")
+    def scheduler_disable(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        store.set_schedule_enabled(False)
+        try:
+            app.state.task_scheduler.disable()
+        except ScheduleUnavailable:
+            return scheduler_response(
+                request,
+                store,
+                error=(
+                    "Расписание отключено в приложении, но задание Windows "
+                    "требует внимания."
+                ),
+                status_code=503,
+            )
+        return RedirectResponse("/scheduler", status_code=303)
+
+    @app.post("/scheduler/run")
+    def scheduler_run(
+        request: Request,
+        scope: str = Form("all"),
+        source_ids: list[str] | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        if scope not in {"all", "selected"}:
+            return scheduler_response(
+                request, store, error="Выберите область проверки.", status_code=400
+            )
+        selected = list(dict.fromkeys(source_ids or []))
+        if scope == "selected" and not selected:
+            return scheduler_response(
+                request,
+                store,
+                error="Выберите хотя бы один канал.",
+                status_code=400,
+            )
+        try:
+            app.state.knowledge_runner.start_background(
+                selected if scope == "selected" else None
+            )
+        except KnowledgeJobBusy:
+            return scheduler_response(
+                request,
+                store,
+                error="Цикл уже выполняется. Дождитесь его завершения.",
+                status_code=409,
+            )
+        except RuntimeError:
+            return scheduler_response(
+                request,
+                store,
+                error="Не удалось запустить локальную проверку.",
+                status_code=503,
+            )
+        return RedirectResponse("/scheduler", status_code=303)
+
+    @app.post("/scheduler/cancel")
+    def scheduler_cancel(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        app.state.knowledge_runner.request_cancel()
+        return RedirectResponse("/scheduler", status_code=303)
+
+    @app.post("/scheduler/import-directories/browse")
+    def scheduler_import_directory_browse(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            selected_path = app.state.folder_picker()
+        except FolderDialogBusy:
+            return scheduler_response(
+                request,
+                store,
+                error="Окно выбора папки уже открыто.",
+                status_code=409,
+            )
+        except FolderDialogUnavailable:
+            return scheduler_response(
+                request,
+                store,
+                error="Не удалось открыть окно выбора папки.",
+                status_code=503,
+            )
+        if not selected_path:
+            return RedirectResponse("/scheduler", status_code=303)
+        try:
+            directory = validate_import_directory(str(selected_path))
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                store.add_import_directory(
+                    str(directory), import_directory_key(directory)
+                )
+        except ImportPathError as error:
+            message = _IMPORT_PATH_ERRORS.get(
+                error.category, "Эту папку нельзя добавить."
+            )
+            return scheduler_response(request, store, error=message, status_code=400)
+        except AccountInUse:
+            return scheduler_response(
+                request,
+                store,
+                error="Обработка выполняется. Повторите позже.",
+                status_code=409,
+            )
+        except ValueError:
+            return scheduler_response(
+                request, store, error="Эта папка уже добавлена.", status_code=400
+            )
+        return RedirectResponse("/scheduler", status_code=303)
 
     @app.get("/sources/import-status")
     def sources_import_status(

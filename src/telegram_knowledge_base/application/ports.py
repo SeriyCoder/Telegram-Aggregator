@@ -8,13 +8,18 @@ from telegram_knowledge_base.domain.models import (
     ImportDirectory,
     ImportJobState,
     ImportProgress,
+    KnowledgeJobState,
     Post,
     PostPage,
     PostQuery,
     Progress,
     SavedCollection,
     SavedFeedFilter,
+    SchedulerCheckTimes,
+    SchedulerExclusion,
+    SchedulerSettings,
     Source,
+    SourceCheckSummary,
     SourceDeletionSummary,
     Tag,
     TagCatalogEntry,
@@ -387,6 +392,51 @@ class HashtagStore(Protocol):
 
     def set_hashtag_blocked(
         self, source_id: str, message_id: int, tag_key: str, blocked: bool
+    ) -> None: ...
+
+
+class KnowledgeJobStore(
+    ImportStore, ImportDirectoryStore, HashtagStore, TaggingStore, Protocol
+):
+    def list_sources(self) -> list[Source]: ...
+
+    def count_posts_by_source(self) -> dict[str, int]: ...
+
+    def get_scheduler_settings(self) -> SchedulerSettings: ...
+
+    def save_scheduler_settings(self, settings: SchedulerSettings) -> None: ...
+
+    def set_schedule_enabled(self, enabled: bool) -> None: ...
+
+    def list_scheduler_exclusions(self) -> list[SchedulerExclusion]: ...
+
+    def set_scheduler_exclusions(self, source_ids: list[str]) -> None: ...
+
+    def get_knowledge_job_state(self) -> KnowledgeJobState | None: ...
+
+    def save_knowledge_job_state(self, state: KnowledgeJobState) -> None: ...
+
+    def request_knowledge_job_cancellation(self, job_id: str) -> bool: ...
+
+    def knowledge_job_cancellation_requested(self, job_id: str) -> bool: ...
+
+    def save_scheduler_check(
+        self, checked_at: str, source_ids: list[str], *, full: bool, new_posts: int
+    ) -> None: ...
+
+    def get_scheduler_check_times(self) -> SchedulerCheckTimes: ...
+
+    def list_source_check_summaries(self) -> list[SourceCheckSummary]: ...
+
+    def save_knowledge_job_source_result(
+        self,
+        source_id: str,
+        *,
+        tagging_run_id: int | None,
+        new_posts: int,
+        suggestions: int,
+        applied_assignments: int,
+        error_category: str | None,
     ) -> None: ...
 
 

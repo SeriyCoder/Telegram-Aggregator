@@ -26,6 +26,9 @@ from telegram_knowledge_base.domain.models import (
     ImportJobState,
     ImportJobStatus,
     ImportProgress,
+    KnowledgeJobMode,
+    KnowledgeJobState,
+    KnowledgeJobStatus,
     Pin,
     Post,
     PostPage,
@@ -34,7 +37,12 @@ from telegram_knowledge_base.domain.models import (
     Progress,
     SavedCollection,
     SavedFeedFilter,
+    SchedulerCheckTimes,
+    SchedulerExclusion,
+    SchedulerFrequency,
+    SchedulerSettings,
     Source,
+    SourceCheckSummary,
     SourceDeletionSummary,
     SystemSourceTag,
     Tag,
@@ -431,6 +439,288 @@ class Repository:
                 (_utc_now(), job_id),
             )
         return cursor.rowcount == 1
+
+    def get_scheduler_settings(self) -> SchedulerSettings:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT enabled, frequency, mode, minimum_confidence, "
+                "minimum_suggestion_coverage FROM scheduler_settings WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            raise sqlite3.DatabaseError("Scheduler settings are unavailable.")
+        return SchedulerSettings(
+            enabled=bool(row[0]),
+            frequency=SchedulerFrequency(str(row[1])),
+            mode=KnowledgeJobMode(str(row[2])),
+            minimum_confidence=float(row[3]),
+            minimum_suggestion_coverage=float(row[4]),
+        )
+
+    def save_scheduler_settings(self, settings: SchedulerSettings) -> None:
+        if not 0 <= settings.minimum_confidence <= 1:
+            raise ValueError("The confidence threshold must be between zero and one.")
+        if not 0 <= settings.minimum_suggestion_coverage <= 1:
+            raise ValueError("The suggestion coverage must be between zero and one.")
+        with self._connection() as connection, connection:
+            connection.execute(
+                "UPDATE scheduler_settings SET frequency = ?, mode = ?, "
+                "minimum_confidence = ?, minimum_suggestion_coverage = ? WHERE id = 1",
+                (
+                    settings.frequency.value,
+                    settings.mode.value,
+                    settings.minimum_confidence,
+                    settings.minimum_suggestion_coverage,
+                ),
+            )
+
+    def set_schedule_enabled(self, enabled: bool) -> None:
+        with self._connection() as connection, connection:
+            connection.execute(
+                "UPDATE scheduler_settings SET enabled = ? WHERE id = 1",
+                (int(enabled),),
+            )
+
+    def list_scheduler_exclusions(self) -> list[SchedulerExclusion]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT excluded.telegram_id, sources.title "
+                "FROM scheduler_exclusions AS excluded "
+                "LEFT JOIN sources ON sources.telegram_id = excluded.telegram_id "
+                "ORDER BY excluded.telegram_id"
+            ).fetchall()
+        return [
+            SchedulerExclusion(str(row[0]), str(row[1]) if row[1] is not None else None)
+            for row in rows
+        ]
+
+    def set_scheduler_exclusions(self, source_ids: list[str]) -> None:
+        selected = list(dict.fromkeys(source_ids))
+        if any(not source_id.strip() for source_id in selected):
+            raise ValueError("A scheduler exclusion identifier is invalid.")
+        now = _utc_now()
+        with self._connection() as connection, connection:
+            connection.execute("DELETE FROM scheduler_exclusions")
+            connection.executemany(
+                "INSERT INTO scheduler_exclusions (telegram_id, created_at) "
+                "VALUES (?, ?)",
+                ((source_id, now) for source_id in selected),
+            )
+
+    def get_knowledge_job_state(self) -> KnowledgeJobState | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT job_id, status, stage, started_at, updated_at, error_category, "
+                "total_bytes, completed_bytes, total_files, completed_files, "
+                "imported_files, excluded_files, error_files, remaining_files, "
+                "new_posts, sources_processed, source_errors, suggestions, "
+                "applied_assignments, origin FROM knowledge_job_state WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return None
+        return KnowledgeJobState(
+            job_id=str(row[0]),
+            status=cast(KnowledgeJobStatus, row[1]),
+            stage=cast(
+                Literal[
+                    "queued", "import", "hashtags", "analysis", "apply", "completed"
+                ],
+                row[2],
+            ),
+            started_at=str(row[3]),
+            updated_at=str(row[4]),
+            error_category=str(row[5]) if row[5] is not None else None,
+            total_bytes=int(row[6]),
+            completed_bytes=int(row[7]),
+            total_files=int(row[8]),
+            completed_files=int(row[9]),
+            imported_files=int(row[10]),
+            excluded_files=int(row[11]),
+            error_files=int(row[12]),
+            remaining_files=int(row[13]),
+            new_posts=int(row[14]),
+            sources_processed=int(row[15]),
+            source_errors=int(row[16]),
+            suggestions=int(row[17]),
+            applied_assignments=int(row[18]),
+            origin=cast(Literal["manual", "scheduled"], row[19]),
+        )
+
+    def save_knowledge_job_state(self, state: KnowledgeJobState) -> None:
+        with self._connection() as connection, connection:
+            existing = connection.execute(
+                "SELECT job_id FROM knowledge_job_state WHERE id = 1"
+            ).fetchone()
+            if existing is None or existing[0] != state.job_id:
+                connection.execute("DELETE FROM knowledge_job_sources")
+            connection.execute(
+                "INSERT INTO knowledge_job_state "
+                "(id, job_id, status, stage, started_at, updated_at, error_category, "
+                "cancellation_requested, total_bytes, completed_bytes, total_files, "
+                "completed_files, imported_files, excluded_files, error_files, "
+                "remaining_files, new_posts, sources_processed, source_errors, "
+                "suggestions, applied_assignments, origin) "
+                "VALUES (1, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "?, ?) "
+                "ON CONFLICT (id) DO UPDATE SET "
+                "job_id = excluded.job_id, status = excluded.status, "
+                "stage = excluded.stage, "
+                "started_at = excluded.started_at, updated_at = excluded.updated_at, "
+                "error_category = excluded.error_category, "
+                "cancellation_requested = CASE "
+                "WHEN knowledge_job_state.job_id = excluded.job_id "
+                "THEN knowledge_job_state.cancellation_requested ELSE 0 END, "
+                "total_bytes = excluded.total_bytes, "
+                "completed_bytes = excluded.completed_bytes, "
+                "total_files = excluded.total_files, "
+                "completed_files = excluded.completed_files, "
+                "imported_files = excluded.imported_files, "
+                "excluded_files = excluded.excluded_files, "
+                "error_files = excluded.error_files, "
+                "remaining_files = excluded.remaining_files, "
+                "new_posts = excluded.new_posts, "
+                "sources_processed = excluded.sources_processed, "
+                "source_errors = excluded.source_errors, "
+                "suggestions = excluded.suggestions, "
+                "applied_assignments = excluded.applied_assignments, "
+                "origin = excluded.origin",
+                (
+                    state.job_id,
+                    state.status,
+                    state.stage,
+                    state.started_at,
+                    state.updated_at,
+                    state.error_category,
+                    state.total_bytes,
+                    state.completed_bytes,
+                    state.total_files,
+                    state.completed_files,
+                    state.imported_files,
+                    state.excluded_files,
+                    state.error_files,
+                    state.remaining_files,
+                    state.new_posts,
+                    state.sources_processed,
+                    state.source_errors,
+                    state.suggestions,
+                    state.applied_assignments,
+                    state.origin,
+                ),
+            )
+
+    def request_knowledge_job_cancellation(self, job_id: str) -> bool:
+        with self._connection() as connection, connection:
+            cursor = connection.execute(
+                "UPDATE knowledge_job_state SET cancellation_requested = 1 "
+                "WHERE id = 1 AND job_id = ? "
+                "AND status IN ('queued', 'running', 'cancel_requested')",
+                (job_id,),
+            )
+        return cursor.rowcount == 1
+
+    def knowledge_job_cancellation_requested(self, job_id: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT cancellation_requested FROM knowledge_job_state "
+                "WHERE id = 1 AND job_id = ?",
+                (job_id,),
+            ).fetchone()
+        return row is not None and bool(row[0])
+
+    def save_scheduler_check(
+        self, checked_at: str, source_ids: list[str], *, full: bool, new_posts: int
+    ) -> None:
+        normalized = _normalize_utc_timestamp(checked_at)
+        if new_posts < 0:
+            raise ValueError("The new-post count cannot be negative.")
+        selected = list(dict.fromkeys(source_ids))
+        with self._connection() as connection, connection:
+            if full or new_posts:
+                connection.execute(
+                    "UPDATE scheduler_check_times SET "
+                    "last_full_check_at = CASE WHEN ? THEN ? "
+                    "ELSE last_full_check_at END, "
+                    "last_new_data_at = CASE WHEN ? THEN ? ELSE last_new_data_at END "
+                    "WHERE id = 1",
+                    (int(full), normalized, int(new_posts > 0), normalized),
+                )
+            connection.executemany(
+                "INSERT INTO scheduler_source_checks (telegram_id, last_checked_at) "
+                "VALUES (?, ?) ON CONFLICT (telegram_id) DO UPDATE SET "
+                "last_checked_at = excluded.last_checked_at",
+                ((source_id, normalized) for source_id in selected),
+            )
+
+    def get_scheduler_check_times(self) -> SchedulerCheckTimes:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT last_full_check_at, last_new_data_at "
+                "FROM scheduler_check_times WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return SchedulerCheckTimes()
+        return SchedulerCheckTimes(
+            str(row[0]) if row[0] is not None else None,
+            str(row[1]) if row[1] is not None else None,
+        )
+
+    def list_source_check_summaries(self) -> list[SourceCheckSummary]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT sources.telegram_id, sources.title, sources.enabled, "
+                "checks.last_checked_at, "
+                "(SELECT MAX(imported_at) FROM export_imports "
+                "WHERE source_telegram_id = sources.telegram_id), "
+                "(SELECT MAX(posts.published_at) FROM posts "
+                "WHERE posts.source_id = sources.id), "
+                "(SELECT COUNT(*) FROM posts WHERE posts.source_id = sources.id) "
+                "FROM sources LEFT JOIN scheduler_source_checks AS checks "
+                "ON checks.telegram_id = sources.telegram_id "
+                "ORDER BY sources.title, sources.telegram_id"
+            ).fetchall()
+        return [
+            SourceCheckSummary(
+                telegram_id=str(row[0]),
+                title=str(row[1] or ""),
+                enabled=bool(row[2]),
+                last_checked_at=str(row[3]) if row[3] is not None else None,
+                last_imported_at=str(row[4]) if row[4] is not None else None,
+                latest_published_at=str(row[5]) if row[5] is not None else None,
+                post_count=int(row[6]),
+            )
+            for row in rows
+        ]
+
+    def save_knowledge_job_source_result(
+        self,
+        source_id: str,
+        *,
+        tagging_run_id: int | None,
+        new_posts: int,
+        suggestions: int,
+        applied_assignments: int,
+        error_category: str | None,
+    ) -> None:
+        if min(new_posts, suggestions, applied_assignments) < 0:
+            raise ValueError("Knowledge job counts cannot be negative.")
+        with self._connection() as connection, connection:
+            connection.execute(
+                "INSERT INTO knowledge_job_sources "
+                "(source_telegram_id, tagging_run_id, new_posts, suggestions, "
+                "applied_assignments, error_category) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (source_telegram_id) DO UPDATE SET "
+                "tagging_run_id = excluded.tagging_run_id, "
+                "new_posts = excluded.new_posts, suggestions = excluded.suggestions, "
+                "applied_assignments = excluded.applied_assignments, "
+                "error_category = excluded.error_category",
+                (
+                    source_id,
+                    tagging_run_id,
+                    new_posts,
+                    suggestions,
+                    applied_assignments,
+                    error_category,
+                ),
+            )
 
     def commit_batch(
         self, source_id: str, posts: list[Post], progress: Progress

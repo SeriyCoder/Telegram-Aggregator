@@ -1788,3 +1788,91 @@ def test_import_directories_persist_reject_duplicates_and_remove_only_path(
     assert export.exists()
     with pytest.raises(ValueError):
         reopened.remove_import_directory(added.id)
+
+
+def test_scheduler_settings_persist_and_reject_invalid_thresholds(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from telegram_knowledge_base.domain.models import (
+        KnowledgeJobMode,
+        SchedulerFrequency,
+    )
+
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    changed = replace(
+        repository.get_scheduler_settings(),
+        frequency=SchedulerFrequency.EVERY_6_HOURS,
+        mode=KnowledgeJobMode.AUTOTAG,
+        minimum_confidence=0.8,
+        minimum_suggestion_coverage=0.1,
+    )
+
+    repository.save_scheduler_settings(changed)
+    repository.set_schedule_enabled(True)
+
+    reopened = Repository(database).get_scheduler_settings()
+    assert reopened == replace(changed, enabled=True)
+    for invalid in (
+        replace(changed, minimum_confidence=1.5),
+        replace(changed, minimum_suggestion_coverage=-0.1),
+    ):
+        with pytest.raises(ValueError):
+            repository.save_scheduler_settings(invalid)
+    assert Repository(database).get_scheduler_settings() == reopened
+
+
+def test_scheduler_exclusions_survive_source_deletion_with_unknown_title(
+    repository: Repository,
+) -> None:
+    repository.save_import(Source("111", None, "Alpha", True, True), [])
+    repository.save_import(Source("222", None, "Beta", True, True), [])
+
+    repository.set_scheduler_exclusions(["222", "111", "222"])
+    repository.delete_sources(["222"])
+
+    exclusions = repository.list_scheduler_exclusions()
+    assert [(item.telegram_id, item.title) for item in exclusions] == [
+        ("111", "Alpha"),
+        ("222", None),
+    ]
+    assert {source.telegram_id for source in repository.list_sources()} == {"111"}
+    assert repository.list_sources()[0].enabled is True
+
+    repository.set_scheduler_exclusions([])
+
+    assert repository.list_scheduler_exclusions() == []
+
+
+def test_knowledge_job_state_round_trip_and_cancellation(
+    repository: Repository,
+) -> None:
+    from telegram_knowledge_base.domain.models import KnowledgeJobState
+
+    assert repository.get_knowledge_job_state() is None
+    state = KnowledgeJobState(
+        job_id="job-1",
+        status="running",
+        stage="analysis",
+        started_at="2026-12-01T09:00:00Z",
+        updated_at="2026-12-01T09:01:00Z",
+        total_bytes=1200,
+        completed_bytes=800,
+        total_files=4,
+        completed_files=3,
+        origin="scheduled",
+        imported_files=2,
+        new_posts=5,
+        sources_processed=1,
+    )
+
+    repository.save_knowledge_job_state(state)
+    assert repository.request_knowledge_job_cancellation("job-1") is True
+    assert repository.request_knowledge_job_cancellation("other") is False
+
+    assert repository.get_knowledge_job_state() == state
+    assert repository.get_knowledge_job_state().completed_bytes == 800
+    assert repository.knowledge_job_cancellation_requested("job-1") is True

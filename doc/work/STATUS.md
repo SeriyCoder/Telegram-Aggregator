@@ -31,3 +31,4 @@
 | 2026-12-02 | FUTURE-21 | Дополнительные папки импорта с нативным выбором | `doc/work/archive/phase-1/FUTURE-21-memo.md`, `FUTURE-21-test-plan.md` |
 | 2026-12-02 | FUTURE-23 | Корректировки ленты и фильтров | `doc/work/archive/phase-1/FUTURE-23-memo.md`, `FUTURE-23-test-plan.md` |
 | 2026-12-02 | FUTURE-24 | Фоновый импорт с достоверным индикатором прогресса | `doc/work/archive/phase-1/FUTURE-24-memo.md`, `FUTURE-24-test-plan.md` |
+| 2026-12-02 | FUTURE-06 | Автообновление и фоновые задания знаний | `doc/work/archive/phase-1/FUTURE-06-memo.md`, `FUTURE-06-test-plan.md` |

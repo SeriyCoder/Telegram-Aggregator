@@ -725,3 +725,118 @@ def test_feed_workspace_mutations_require_auth_csrf_origin_without_side_effects(
         assert marker not in missing_token.text + foreign_origin.text
 
     assert private_counts() == before
+
+
+SCHEDULER_POSTS = [
+    ("/scheduler/settings", {"frequency": "1h", "mode": "autotag"}),
+    ("/scheduler/enable", {}),
+    ("/scheduler/disable", {}),
+    ("/scheduler/run", {"scope": "all"}),
+    ("/scheduler/cancel", {}),
+    ("/scheduler/import-directories/browse", {}),
+]
+
+
+class _RecordingDesktop:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def register(self, frequency: object) -> None:
+        self.calls.append("register")
+
+    def disable(self) -> None:
+        self.calls.append("disable")
+
+    def status(self, frequency: object, now: object) -> object:
+        from telegram_knowledge_base.adapters.desktop.windows_schedule import (
+            ScheduleStatus,
+        )
+
+        return ScheduleStatus(state="missing", next_run_at=None)
+
+    def start_background(self, selected_source_ids: object = None) -> str:
+        self.calls.append("start")
+        return "job"
+
+    def request_cancel(self) -> bool:
+        self.calls.append("cancel")
+        return True
+
+    def recover_interrupted(self) -> None:
+        return None
+
+    def picker(self) -> str | None:
+        self.calls.append("picker")
+        return None
+
+
+def test_scheduler_mutations_require_auth_csrf_and_origin_before_os_actions(
+    client: TestClient, web_database: Path
+) -> None:
+    desktop = _RecordingDesktop()
+    client.app.state.task_scheduler = desktop  # type: ignore[attr-defined]
+    client.app.state.knowledge_runner = desktop  # type: ignore[attr-defined]
+    client.app.state.folder_picker = desktop.picker  # type: ignore[attr-defined]
+    anonymous = [
+        client.post(route, data=data, follow_redirects=False)
+        for route, data in SCHEDULER_POSTS
+    ]
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/sources").text)
+    before = Repository(web_database).get_scheduler_settings()
+
+    for response in anonymous:
+        assert response.status_code == 303
+        assert response.headers["location"] in {"/login", "/setup"}
+    for route, data in SCHEDULER_POSTS:
+        missing_token = client.post(
+            route, data=data, headers={"Origin": "http://127.0.0.1:8765"}
+        )
+        foreign = client.post(
+            route,
+            data={**data, "csrf_token": token},
+            headers={"Origin": "https://evil.invalid"},
+        )
+        assert missing_token.status_code in {400, 403}
+        assert foreign.status_code in {400, 403}
+
+    assert desktop.calls == []
+    assert Repository(web_database).get_scheduler_settings() == before
+    assert Repository(web_database).get_knowledge_job_state() is None
+
+
+def test_scheduler_pages_do_not_expose_paths_or_telegram_session(
+    client: TestClient, web_database: Path
+) -> None:
+    client.app.state.task_scheduler = _RecordingDesktop()  # type: ignore[attr-defined]
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/scheduler")
+    status = client.get("/scheduler/status")
+
+    assert page.status_code == 200
+    assert status.status_code == 200
+    for text in (page.text, status.text):
+        assert str(web_database) not in text
+        assert str(web_database.parent) not in text
+        assert "knowledge.sqlite3" not in text
+        assert "pythonw" not in text.casefold()
+        assert ".session" not in text
