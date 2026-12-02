@@ -13,6 +13,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from telegram_knowledge_base.adapters.desktop.folder_dialog import (
+    FolderDialog,
+    FolderDialogBusy,
+    FolderDialogUnavailable,
+)
 from telegram_knowledge_base.adapters.storage.lock import AccountInUse, AccountLock
 from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
@@ -114,6 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.inbox_import_busy = False
     app.state.last_hashtag_report = None
     app.state.tagging_engine = LocalTaggingEngine()
+    app.state.folder_picker = FolderDialog()
     templates = Jinja2Templates(directory=str(_PACKAGE / "templates"))
 
     def sources_response(
@@ -1338,16 +1344,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.inbox_import_busy = True
         return RedirectResponse("/sources#import-inbox", status_code=303)
 
-    @app.post("/sources/import-directories")
-    def import_directory_add(
-        request: Request,
-        path: str | None = Form(None),
-        csrf_token: str | None = Form(None),
-        store: Repository = Depends(authenticated),
+    def add_import_directory_response(
+        request: Request, store: Repository, raw_path: str
     ) -> Response:
-        secure_form(request, csrf_token)
         try:
-            directory = validate_import_directory(path or "")
+            directory = validate_import_directory(raw_path)
         except ImportPathError as error:
             message = _IMPORT_PATH_ERRORS.get(
                 error.category, "Эту папку нельзя добавить."
@@ -1375,6 +1376,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=400,
             )
         return RedirectResponse("/sources#import-directories", status_code=303)
+
+    @app.post("/sources/import-directories")
+    def import_directory_add(
+        request: Request,
+        path: str | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        return add_import_directory_response(request, store, path or "")
+
+    @app.post("/sources/import-directories/browse")
+    def import_directory_browse(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            selected = app.state.folder_picker()
+        except FolderDialogBusy:
+            return sources_response(
+                request,
+                store,
+                directory_error="Окно выбора папки уже открыто.",
+                status_code=409,
+            )
+        except FolderDialogUnavailable:
+            return sources_response(
+                request,
+                store,
+                directory_error="Не удалось открыть окно выбора папки.",
+                status_code=503,
+            )
+        if not selected:
+            return RedirectResponse("/sources#import-directories", status_code=303)
+        return add_import_directory_response(request, store, str(selected))
 
     @app.post("/sources/import-directories/{directory_id}/delete")
     def import_directory_remove(

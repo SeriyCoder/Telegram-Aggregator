@@ -45,6 +45,7 @@ MVP-04 запускается только на localhost через `scripts/st
 | `.github/skills/` | You are running a loop step — complete step definitions and `/` commands |
 | `.github/instructions/` | You need path-scoped rules |
 | `src/telegram_knowledge_base/` | You are changing application layers: domain, use cases, adapters or web |
+| `src/telegram_knowledge_base/adapters/desktop/` | You are changing local Windows desktop integrations such as native folder dialogs |
 | `src/telegram_knowledge_base/adapters/tagging/` | You are changing the local offline contextual tag engine |
 | `src/telegram_knowledge_base/web/templates/` | You are changing server-rendered pages or fragments |
 | `tests/` | You are adding offline unit or integration tests |

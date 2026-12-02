@@ -591,3 +591,44 @@ def test_import_directory_routes_require_csrf_and_loopback_origin(
     for response in (missing_token, foreign_add, foreign_remove):
         assert response.status_code in {400, 403}
     assert [item.id for item in repository.list_import_directories()] == [kept.id]
+
+
+def test_folder_browse_requires_authentication_csrf_and_origin(
+    client: TestClient,
+) -> None:
+    calls: list[int] = []
+
+    def picker() -> str | None:
+        calls.append(1)
+        return None
+
+    client.app.state.folder_picker = picker  # type: ignore[attr-defined]
+    anonymous = client.post(
+        "/sources/import-directories/browse", follow_redirects=False
+    )
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/sources").text)
+    missing_token = client.post(
+        "/sources/import-directories/browse",
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign = client.post(
+        "/sources/import-directories/browse",
+        data={"csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert anonymous.status_code == 303
+    assert anonymous.headers["location"] in {"/login", "/setup"}
+    for response in (missing_token, foreign):
+        assert response.status_code in {400, 403}
+    assert calls == []

@@ -28,22 +28,31 @@
   {% else %}
   <p class="muted">Дополнительных папок нет.</p>
   {% endif %}
-  <form method="post" action="/sources/import-directories" class="import-directory-add">
+  <form method="post" action="/sources/import-directories/browse" class="import-directory-pick">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label for="import-directory-path">Полный путь к папке</label>
-    <input id="import-directory-path" type="text" name="path" required
-      placeholder="C:\Users\...\Downloads\Telegram Desktop" autocomplete="off" spellcheck="false">
-    <button type="submit">Добавить папку</button>
+    <button type="submit">Добавить папку…</button>
+    <span class="muted">Откроется окно Windows «Выбор папки»; выбранная папка сразу добавится в список.</span>
   </form>
+  <details class="import-directory-manual">
+    <summary>Ввести путь вручную</summary>
+    <form method="post" action="/sources/import-directories" class="import-directory-add">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="import-directory-path">Полный путь к папке</label>
+      <input id="import-directory-path" type="text" name="path" required
+        placeholder="C:\Users\...\Downloads\Telegram Desktop" autocomplete="off" spellcheck="false">
+      <button class="secondary" type="submit">Добавить по пути</button>
+    </form>
+  </details>
   <form method="post" action="/sources/import-inbox">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit">Проверить все папки</button>
   </form>
+  <p class="muted">Большие экспорты могут обрабатываться несколько минут. После нажатия дождитесь завершения и не запускайте проверку повторно.</p>
   <details>
     <summary>Папки импорта: как это работает</summary>
     <ol>
       <li>Экспортируйте историю канала или связанной группы в формате JSON.</li>
-      <li>Положите экспорт в основную папку или добавьте папку, где экспорты уже лежат, например <code>C:\Users\...\Downloads\Telegram Desktop</code>.</li>
+      <li>Положите экспорт в основную папку или добавьте папку, где экспорты уже лежат, например <code>C:\Users\...\Downloads\Telegram Desktop</code>. Кнопка «Добавить папку…» открывает стандартное окно Windows «Выбор папки»; выбранная папка сразу добавляется в список. Окно может появиться поверх браузера или на панели задач. Путь можно и ввести вручную.</li>
       <li>Нажмите «Проверить все папки». Добавление папки само ничего не импортирует.</li>
     </ol>
     <p>В основной папке читаются JSON-файлы в корне и <code>result.json</code> в подпапках первого уровня. В добавленной папке — JSON-файлы в корне и <code>result.json</code> во вложенных папках до трёх уровней, например <code>Telegram Desktop\Канал\ChatExport_2026-12-01\result.json</code>. Каждый экспорт распознаётся по содержимому, поэтому разные каналы в одной папке становятся разными источниками.</p>
@@ -52,7 +61,7 @@
     <p>«Убрать из списка» только перестаёт проверять папку: файлы, источники и публикации остаются. Чтобы удалить импортированные данные, выберите источники ниже и используйте предварительный просмотр удаления. Если после этого экспорт остаётся в проверяемой папке, следующий запуск импортирует его снова.</p>
   </details>
   {% if inbox_import_busy %}
-  <p role="status">Импорт уже выполняется в другом процессе. Повторите позже.</p>
+  <p role="status">Импорт ещё идёт. Дождитесь окончания и обновите страницу через минуту. Уже импортированные источники появятся после обновления.</p>
   {% endif %}
   {% if last_inbox_report is not none %}
   <h3>Последний запуск</h3>

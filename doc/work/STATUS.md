@@ -3,9 +3,9 @@
 | Field | Value |
 | --- | --- |
 | phase | Phase 1 - MVP |
-| current_item | FUTURE-21 |
-| stage | implement |
-| active_memo | `doc/work/active/FUTURE-21-memo.md` |
+| current_item | — |
+| stage | idle |
+| active_memo | — |
 | last_audit | 2026-11-30 |
 | updated | 2026-12-02 |
 | contour_size | Full |
@@ -28,3 +28,4 @@
 | 2026-12-02 | FUTURE-14 | Неподдерживаемые типы сообщений и чатов | `doc/work/archive/phase-1/FUTURE-14-memo.md`, `FUTURE-14-test-plan.md` |
 | 2026-12-02 | FUTURE-15 (включает FUTURE-05) | Сборники публикаций и закрепление | `doc/work/archive/phase-1/FUTURE-15-memo.md`, `FUTURE-15-test-plan.md` |
 | 2026-12-02 | FUTURE-22 | Удаление источников и их данных | `doc/work/archive/phase-1/FUTURE-22-memo.md`, `FUTURE-22-test-plan.md` |
+| 2026-12-02 | FUTURE-21 | Дополнительные папки импорта с нативным выбором | `doc/work/archive/phase-1/FUTURE-21-memo.md`, `FUTURE-21-test-plan.md` |

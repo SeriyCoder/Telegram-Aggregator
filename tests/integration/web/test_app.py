@@ -2,6 +2,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +10,10 @@ from web_helpers import csrf_token
 
 from telegram_knowledge_base.adapters.auth.passwords import hash_password
 from telegram_knowledge_base.adapters.auth.sessions import session_token_hash
+from telegram_knowledge_base.adapters.desktop.folder_dialog import (
+    FolderDialogBusy,
+    FolderDialogUnavailable,
+)
 from telegram_knowledge_base.adapters.storage.repository import Repository
 
 CONTENT_ROUTES = [
@@ -1539,3 +1544,107 @@ def test_invalid_or_duplicate_import_folder_is_rejected_without_echo(
     assert first.status_code == 303
     assert duplicate.status_code == 400
     assert len(Repository(web_database).list_import_directories()) == 1
+
+
+def _post_browse(client: TestClient, token: str) -> Any:
+    return client.post(
+        "/sources/import-directories/browse",
+        data={"csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=False,
+    )
+
+
+def test_sources_page_picker_is_default_and_manual_path_is_secondary(
+    client: TestClient,
+) -> None:
+    _setup_session(client)
+
+    page = client.get("/sources")
+
+    picker = re.search(
+        r'<form method="post" action="/sources/import-directories/browse"[^>]*>'
+        r".*?<button[^>]*>Добавить папку…</button>",
+        page.text,
+        re.S,
+    )
+    manual = re.search(
+        r"<details(?![^>]*\bopen\b)[^>]*>\s*<summary>Ввести путь вручную</summary>"
+        r'.*?action="/sources/import-directories"',
+        page.text,
+        re.S,
+    )
+    assert picker is not None
+    assert manual is not None
+    assert picker.start() < manual.start()
+
+
+def test_picked_folder_is_added_in_one_step(
+    client: TestClient, web_database: Path, tmp_path: Path
+) -> None:
+    token = _setup_session(client)
+    folder = tmp_path / "Telegram Desktop"
+    folder.mkdir()
+    client.app.state.folder_picker = lambda: str(folder)  # type: ignore[attr-defined]
+
+    response = _post_browse(client, token)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sources#import-directories"
+    saved = Repository(web_database).list_import_directories()
+    assert [item.path for item in saved] == [str(folder.resolve())]
+
+
+def test_picked_invalid_or_duplicate_folder_is_rejected_safely(
+    client: TestClient, web_database: Path, tmp_path: Path
+) -> None:
+    token = _setup_session(client)
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    client.app.state.folder_picker = lambda: str(folder)  # type: ignore[attr-defined]
+    first = _post_browse(client, token)
+    duplicate = _post_browse(client, token)
+    client.app.state.folder_picker = lambda: "relative-private-name"  # type: ignore[attr-defined]
+    relative = _post_browse(client, token)
+
+    assert first.status_code == 303
+    assert duplicate.status_code == 400
+    assert "Эта папка уже добавлена." in duplicate.text
+    assert relative.status_code == 400
+    assert "relative-private-name" not in relative.text
+    assert len(Repository(web_database).list_import_directories()) == 1
+
+
+def test_cancelled_browse_changes_nothing(
+    client: TestClient, web_database: Path
+) -> None:
+    token = _setup_session(client)
+    client.app.state.folder_picker = lambda: None  # type: ignore[attr-defined]
+
+    response = _post_browse(client, token)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sources#import-directories"
+    assert Repository(web_database).list_import_directories() == []
+
+
+def test_browse_busy_or_unavailable_dialog_is_reported_safely(
+    client: TestClient,
+) -> None:
+    token = _setup_session(client)
+
+    def busy() -> str | None:
+        raise FolderDialogBusy
+
+    def broken() -> str | None:
+        raise FolderDialogUnavailable
+
+    client.app.state.folder_picker = busy  # type: ignore[attr-defined]
+    busy_response = _post_browse(client, token)
+    client.app.state.folder_picker = broken  # type: ignore[attr-defined]
+    broken_response = _post_browse(client, token)
+
+    assert busy_response.status_code == 409
+    assert "Окно выбора папки уже открыто." in busy_response.text
+    assert broken_response.status_code == 503
+    assert "Не удалось открыть окно выбора папки." in broken_response.text

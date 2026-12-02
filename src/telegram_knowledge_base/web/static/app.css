@@ -248,6 +248,10 @@ form .source-delete-check, form .source-delete-confirm { display: flex; }
 .import-directory-list code { overflow-wrap: anywhere; }
 .import-directory-list form { margin: 0; }
 .import-directory-add { max-width: 40rem; }
+.import-directory-pick { display: flex; flex-wrap: wrap; gap: .5rem .75rem; align-items: center; margin: .5rem 0; }
+.import-directory-pick button { margin: 0; }
+.import-directory-manual { margin: .5rem 0 1rem; }
+.import-directory-manual summary { color: #175cd3; cursor: pointer; }
 #import-inbox code { overflow-wrap: anywhere; }
 .deletion-help { margin: .75rem 0 1rem; }
 .deletion-help summary { color: #175cd3; cursor: pointer; font-weight: 700; }
