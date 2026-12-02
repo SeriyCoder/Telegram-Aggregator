@@ -25,3 +25,4 @@
 | 2026-11-30 | FUTURE-11 | Хештеги как локальный источник назначений | `doc/work/archive/phase-1/FUTURE-11-memo.md`, `FUTURE-11-test-plan.md` |
 | 2026-12-02 | FUTURE-10 | Покрытие и каталогизация тегов | `doc/work/archive/phase-1/FUTURE-10-memo.md`, `FUTURE-10-test-plan.md` |
 | 2026-12-02 | FUTURE-13 | Совместная работа нескольких источников | `doc/work/archive/phase-1/FUTURE-13-memo.md`, `FUTURE-13-test-plan.md` |
+| 2026-12-02 | FUTURE-14 | Неподдерживаемые типы сообщений и чатов | `doc/work/archive/phase-1/FUTURE-14-memo.md`, `FUTURE-14-test-plan.md` |
