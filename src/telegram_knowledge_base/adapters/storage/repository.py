@@ -22,6 +22,10 @@ from telegram_knowledge_base.domain.models import (
     FeedHistoryState,
     FilterRule,
     ImportDirectory,
+    ImportJobErrorCategory,
+    ImportJobState,
+    ImportJobStatus,
+    ImportProgress,
     Pin,
     Post,
     PostPage,
@@ -334,6 +338,99 @@ class Repository:
             )
             for row in rows
         ]
+
+    def get_import_job_state(self) -> ImportJobState | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT job_id, status, started_at, updated_at, error_category, "
+                "total_bytes, completed_bytes, total_files, completed_files, "
+                "imported_files, duplicate_files, disabled_files, error_files, "
+                "remaining_files FROM import_job_state WHERE id = 1"
+            ).fetchone()
+        return _import_job_state_from_row(row)
+
+    def save_import_job_state(self, state: ImportJobState) -> None:
+        with self._connection() as connection, connection:
+            connection.execute(
+                "INSERT INTO import_job_state "
+                "(id, job_id, status, started_at, updated_at, error_category, "
+                "total_bytes, completed_bytes, total_files, completed_files, "
+                "imported_files, duplicate_files, disabled_files, error_files, "
+                "remaining_files) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (id) DO UPDATE SET "
+                "job_id = excluded.job_id, status = excluded.status, "
+                "started_at = excluded.started_at, updated_at = excluded.updated_at, "
+                "error_category = excluded.error_category, "
+                "total_bytes = excluded.total_bytes, "
+                "completed_bytes = excluded.completed_bytes, "
+                "total_files = excluded.total_files, "
+                "completed_files = excluded.completed_files, "
+                "imported_files = excluded.imported_files, "
+                "duplicate_files = excluded.duplicate_files, "
+                "disabled_files = excluded.disabled_files, "
+                "error_files = excluded.error_files, "
+                "remaining_files = excluded.remaining_files",
+                (
+                    state.job_id,
+                    state.status,
+                    state.started_at,
+                    state.updated_at,
+                    state.error_category,
+                    state.total_bytes,
+                    state.completed_bytes,
+                    state.total_files,
+                    state.completed_files,
+                    state.imported_files,
+                    state.duplicate_files,
+                    state.disabled_files,
+                    state.error_files,
+                    state.remaining_files,
+                ),
+            )
+
+    def update_import_job_progress(
+        self, job_id: str, progress: ImportProgress
+    ) -> ImportJobState | None:
+        with self._connection() as connection, connection:
+            connection.execute(
+                "UPDATE import_job_state SET updated_at = ?, total_bytes = ?, "
+                "completed_bytes = ?, total_files = ?, completed_files = ?, "
+                "imported_files = ?, duplicate_files = ?, disabled_files = ?, "
+                "error_files = ?, remaining_files = ? "
+                "WHERE id = 1 AND job_id = ? AND status IN "
+                "('queued', 'running', 'cancel_requested')",
+                (
+                    _utc_now(),
+                    progress.total_bytes,
+                    progress.completed_bytes,
+                    progress.total_files,
+                    progress.completed_files,
+                    progress.imported_files,
+                    progress.duplicate_files,
+                    progress.disabled_files,
+                    progress.error_files,
+                    progress.remaining_files,
+                    job_id,
+                ),
+            )
+            row = connection.execute(
+                "SELECT job_id, status, started_at, updated_at, error_category, "
+                "total_bytes, completed_bytes, total_files, completed_files, "
+                "imported_files, duplicate_files, disabled_files, error_files, "
+                "remaining_files FROM import_job_state WHERE id = 1 AND job_id = ?",
+                (job_id,),
+            ).fetchone()
+        return _import_job_state_from_row(row)
+
+    def request_import_cancellation(self, job_id: str) -> bool:
+        with self._connection() as connection, connection:
+            cursor = connection.execute(
+                "UPDATE import_job_state SET status = 'cancel_requested', "
+                "updated_at = ? WHERE id = 1 AND job_id = ? AND status IN "
+                "('queued', 'running', 'cancel_requested')",
+                (_utc_now(), job_id),
+            )
+        return cursor.rowcount == 1
 
     def commit_batch(
         self, source_id: str, posts: list[Post], progress: Progress
@@ -3514,6 +3611,27 @@ def _matches_tag_count(count: int, bucket: str) -> bool:
 
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _import_job_state_from_row(row: tuple[object, ...] | None) -> ImportJobState | None:
+    if row is None:
+        return None
+    return ImportJobState(
+        job_id=str(row[0]),
+        status=cast(ImportJobStatus, row[1]),
+        started_at=str(row[2]),
+        updated_at=str(row[3]),
+        error_category=cast(ImportJobErrorCategory | None, row[4]),
+        total_bytes=cast(int, row[5]),
+        completed_bytes=cast(int, row[6]),
+        total_files=cast(int, row[7]),
+        completed_files=cast(int, row[8]),
+        imported_files=cast(int, row[9]),
+        duplicate_files=cast(int, row[10]),
+        disabled_files=cast(int, row[11]),
+        error_files=cast(int, row[12]),
+        remaining_files=cast(int, row[13]),
+    )
 
 
 def _normalize_utc_timestamp(value: str) -> str:

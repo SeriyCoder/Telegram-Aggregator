@@ -427,6 +427,92 @@ def test_extra_folders_import_each_nested_export_independently(
     assert import_export_inbox(repository, inbox, extra_dirs=[desktop]).files == []
 
 
+def test_import_progress_weights_each_file_by_bytes(tmp_path: Path) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    small = inbox / "small.json"
+    large = inbox / "large.json"
+    small.write_text(_channel_document(311, "Small"), encoding="utf-8")
+    large.write_text(_channel_document(322, "Large", count=30), encoding="utf-8")
+    sizes = {small.stat().st_size, large.stat().st_size}
+    assert len(sizes) == 2
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    progress = []
+
+    report = import_export_inbox(repository, inbox, progress_callback=progress.append)
+
+    assert len(report.files) == 2
+    assert len(progress) == 2
+    assert progress[0].completed_files == 1
+    assert progress[0].total_files == 2
+    assert progress[0].completed_bytes in sizes
+    assert progress[0].completed_bytes * 2 != progress[0].total_bytes
+    assert progress[-1].completed_bytes == progress[-1].total_bytes
+
+
+def test_equal_size_exports_advance_byte_progress_evenly(tmp_path: Path) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    first = inbox / "first.json"
+    second = inbox / "second.json"
+    first.write_text(_channel_document(411, "Equal"), encoding="utf-8")
+    second.write_text(_channel_document(422, "Equal"), encoding="utf-8")
+    assert first.stat().st_size == second.stat().st_size
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    progress = []
+
+    import_export_inbox(repository, inbox, progress_callback=progress.append)
+
+    assert len(progress) == 2
+    assert progress[0].completed_bytes * 2 == progress[0].total_bytes
+    assert progress[-1].completed_bytes == progress[-1].total_bytes
+
+
+def test_import_cancellation_stops_before_next_file(tmp_path: Path) -> None:
+    from threading import Event
+
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.application.importing import import_export_inbox
+    from telegram_knowledge_base.domain.models import ImportProgress
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "first.json").write_text(_channel_document(511, "First"), encoding="utf-8")
+    (inbox / "second.json").write_text(
+        _channel_document(522, "Second"), encoding="utf-8"
+    )
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    cancel_event = Event()
+
+    def cancel_after_first_file(state: ImportProgress) -> None:
+        if state.completed_files == 1:
+            cancel_event.set()
+
+    report = import_export_inbox(
+        repository,
+        inbox,
+        progress_callback=cancel_after_first_file,
+        cancel_event=cancel_event,
+    )
+
+    assert [item.status for item in report.files] == ["imported"]
+
+
 def test_overlapping_extra_folders_process_each_file_once(tmp_path: Path) -> None:
     from telegram_knowledge_base.adapters.storage.repository import Repository
     from telegram_knowledge_base.adapters.storage.sqlite import initialize_database

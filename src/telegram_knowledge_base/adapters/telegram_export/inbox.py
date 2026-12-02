@@ -93,5 +93,11 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def inbox_file_size(path: Path) -> int:
+    if _is_link_or_junction(path):
+        raise InboxFileError("unsafe_path")
+    return path.stat().st_size
+
+
 def _is_link_or_junction(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()

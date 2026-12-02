@@ -43,11 +43,69 @@
       <button class="secondary" type="submit">Добавить по пути</button>
     </form>
   </details>
-  <form method="post" action="/sources/import-inbox">
+  {% if import_notice == "busy" %}
+  <p class="notice" role="status">Импорт уже выполняется в другом окне или команде. Дождитесь его завершения.</p>
+  {% endif %}
+  <section class="import-job" id="import-job-status"
+    data-status-url="/sources/import-status"
+    data-initial-status="{{ import_job.status if import_job else 'idle' }}"
+    data-poll-interval="1000"
+    data-units="Б|КиБ|МиБ|ГиБ"
+    data-byte-template="{completed} / {total} проверено ({percent}%)."
+    data-count-template="Обработано файлов: {completed}/{total}; импортировано: {imported}; дубликатов: {duplicates}; отключённых: {disabled}; ошибок: {errors}; осталось: {remaining}."
+    data-label-idle="Проверка ещё не запускалась."
+    data-label-no-new-files="Новых файлов нет."
+    data-label-queued="Подготовка импорта…"
+    data-label-running="Импорт выполняется."
+    data-label-cancel-requested="Отмена будет выполнена после текущего файла."
+    data-label-completed="Импорт завершён."
+    data-label-completed-with-errors="Импорт завершён с ошибками отдельных файлов."
+    data-label-cancelled="Импорт отменён. Завершённые файлы сохранены."
+    data-label-interrupted="Импорт был прерван. Запустите проверку повторно."
+    data-label-failed="Импорт остановлен из-за ошибки. Запустите проверку повторно."
+    data-poll-error="Не удалось обновить статус. Обновите страницу для повторной проверки."
+    data-file-count-label="Файлы">
+    <p class="import-job-message" id="import-status-text" role="status" aria-live="polite">
+      {{ import_status_label }}
+    </p>
+    <progress id="import-progress" class="import-progress" max="100"
+      value="{% if import_job and import_job.total_bytes %}{{ import_job.completed_bytes * 100 // import_job.total_bytes }}{% else %}0{% endif %}"
+      aria-label="Доля проверенных байтов"
+      aria-valuetext="Прогресс пока не рассчитан"
+      {% if not import_job or not import_job.total_bytes %}hidden{% endif %}>
+      0%
+    </progress>
+    <p class="muted" id="import-progress-text">
+      {% if import_job and import_job.total_bytes %}
+      {{ import_job.completed_bytes }} / {{ import_job.total_bytes }} байт проверено
+      ({{ import_job.completed_bytes * 100 // import_job.total_bytes }}%).
+      {% endif %}
+    </p>
+    <p class="muted" id="import-file-counts">
+      {% if import_job %}
+      Обработано файлов: {{ import_job.completed_files }}/{{ import_job.total_files }};
+      импортировано: {{ import_job.imported_files }};
+      дубликатов: {{ import_job.duplicate_files }};
+      отключённых: {{ import_job.disabled_files }};
+      ошибок: {{ import_job.error_files }};
+      осталось: {{ import_job.remaining_files }}.
+      {% else %}
+      Файлы ещё не проверялись.
+      {% endif %}
+    </p>
+  </section>
+  <form method="post" action="/sources/import-inbox" id="import-start-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">Проверить все папки</button>
+    <button type="submit" {% if import_active %}disabled{% endif %}>Проверить все папки</button>
   </form>
-  <p class="muted">Большие экспорты могут обрабатываться несколько минут. После нажатия дождитесь завершения и не запускайте проверку повторно.</p>
+  <form method="post" action="/sources/import-inbox/cancel" id="import-cancel-form"
+    {% if not import_active or import_job.status == "cancel_requested" %}hidden{% endif %}>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary" type="submit" {% if import_job and import_job.status == "cancel_requested" %}disabled{% endif %}>
+      Отменить после текущего файла
+    </button>
+  </form>
+  <p class="muted">Импорт выполняется в фоне. Статус обновляется автоматически; страницу можно обновить вручную. Отмена вступает в силу после завершения текущего файла.</p>
   <details>
     <summary>Папки импорта: как это работает</summary>
     <ol>
@@ -60,22 +118,7 @@
     <p>За один запуск по всем папкам вместе обрабатывается не более 50 новых файлов; размер одного файла — до 512 МиБ. Остаток обработается следующим запуском.</p>
     <p>«Убрать из списка» только перестаёт проверять папку: файлы, источники и публикации остаются. Чтобы удалить импортированные данные, выберите источники ниже и используйте предварительный просмотр удаления. Если после этого экспорт остаётся в проверяемой папке, следующий запуск импортирует его снова.</p>
   </details>
-  {% if inbox_import_busy %}
-  <p role="status">Импорт ещё идёт. Дождитесь окончания и обновите страницу через минуту. Уже импортированные источники появятся после обновления.</p>
-  {% endif %}
-  {% if last_inbox_report is not none %}
-  <h3>Последний запуск</h3>
-  <p>Файлов: {{ last_inbox_report.files|length }}; осталось: {{ last_inbox_report.remaining_count }}.</p>
-  <ul>
-    {% for item in last_inbox_report.files %}
-    <li>
-      {{ item.source_title or item.error_category or item.status }} —
-      новые: {{ item.new_posts }}, существующие: {{ item.existing_posts }},
-      пропущено: {{ item.skipped_messages }}
-    </li>
-    {% endfor %}
-  </ul>
-  {% endif %}
+  <script src="/static/import-progress.js" defer></script>
   {% if inbox_imports %}
   <h3>Последние успешные импорты</h3>
   <ul>

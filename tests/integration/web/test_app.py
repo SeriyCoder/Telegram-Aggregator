@@ -24,6 +24,7 @@ CONTENT_ROUTES = [
     "/tag-suggestions/1/evidence",
     "/filters",
     "/sources",
+    "/sources/import-status",
     "/collections",
     "/collections/1",
 ]
@@ -191,6 +192,7 @@ def test_sources_page_shows_fixed_inbox_and_import_action(
     assert page.status_code == 200
     assert str(load_settings().data_dir / "inbox") in page.text
     assert "Проверить все папки" in page.text
+    assert "Новых файлов нет" in page.text
 
 
 def test_authenticated_import_inbox_action_redirects_without_post_text(
@@ -223,9 +225,223 @@ def test_authenticated_import_inbox_action_redirects_without_post_text(
 
     assert response.status_code == 303
     assert response.headers["location"] == "/sources#import-inbox"
-    refreshed = client.get("/sources")
-    assert "2" in refreshed.text
-    assert "Plain synthetic post" not in refreshed.text
+    assert "Plain synthetic post" not in response.text
+
+
+def test_import_start_returns_without_waiting_or_starting_a_second_worker(
+    client: TestClient,
+    web_database: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import TimeoutError as FutureTimeout
+    from threading import Event, Lock
+
+    import telegram_knowledge_base.web.app as web_app
+    from telegram_knowledge_base.domain.models import InboxImportReport
+
+    entered = Event()
+    release = Event()
+    count_lock = Lock()
+    calls = 0
+
+    def blocked_import(*args: Any, **kwargs: Any) -> InboxImportReport:
+        nonlocal calls
+        with count_lock:
+            calls += 1
+        entered.set()
+        if not release.wait(timeout=5):
+            raise TimeoutError("Test worker was not released.")
+        return InboxImportReport(files=[], remaining_count=0)
+
+    monkeypatch.setattr(web_app, "import_export_inbox", blocked_import)
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=True,
+    )
+    page = client.get("/sources")
+    data = {"csrf_token": csrf_token(page.text)}
+    headers = {"Origin": "http://127.0.0.1:8765"}
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(
+            client.post, "/sources/import-inbox", data=data, headers=headers
+        )
+        try:
+            assert entered.wait(timeout=2)
+            try:
+                first_response = first.result(timeout=1)
+            except FutureTimeout:
+                release.set()
+                first.result(timeout=2)
+                pytest.fail("The start request waited for the import worker.")
+            assert first_response.status_code == 303
+
+            second = executor.submit(
+                client.post, "/sources/import-inbox", data=data, headers=headers
+            )
+            try:
+                second_response = second.result(timeout=1)
+            except FutureTimeout:
+                release.set()
+                second.result(timeout=2)
+                pytest.fail("A second start blocked instead of being rejected.")
+            assert second_response.status_code in {303, 409}
+            with count_lock:
+                assert calls == 1
+        finally:
+            release.set()
+        first.result(timeout=2)
+
+
+def test_import_status_exposes_only_aggregate_data(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import ImportJobState
+
+    Repository(web_database).save_import_job_state(
+        ImportJobState(
+            job_id="synthetic-job-id",
+            status="running",
+            started_at="2026-12-02T00:00:00Z",
+            updated_at="2026-12-02T00:00:01Z",
+            total_bytes=1000,
+            completed_bytes=250,
+            total_files=2,
+            completed_files=1,
+            imported_files=1,
+            remaining_files=1,
+        )
+    )
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    response = client.get("/sources/import-status")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+    assert "private-export-path" not in response.text
+    assert "synthetic-private-export-text" not in response.text
+
+
+def test_import_worker_failure_hides_private_exception_details(
+    client: TestClient,
+    web_database: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from threading import Event
+    from time import sleep
+
+    import telegram_knowledge_base.web.app as web_app
+
+    failure_started = Event()
+    private_path = "C:\\private\\result.json"
+    private_details = "synthetic-private-post-content synthetic-session-token"
+
+    def fail_import(*args: Any, **kwargs: Any) -> None:
+        failure_started.set()
+        raise RuntimeError(f"{private_path} {private_details}")
+
+    monkeypatch.setattr(web_app, "import_export_inbox", fail_import)
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    page = client.get("/sources")
+
+    response = client.post(
+        "/sources/import-inbox",
+        data={"csrf_token": csrf_token(page.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    assert failure_started.wait(timeout=2)
+    status = client.get("/sources/import-status")
+    for _ in range(50):
+        if status.status_code == 200 and status.json()["status"] == "failed":
+            break
+        sleep(0.02)
+        status = client.get("/sources/import-status")
+
+    assert status.status_code == 200
+    assert status.json()["status"] == "failed"
+    assert private_path not in status.text + response.text + caplog.text
+    assert private_details not in status.text + response.text + caplog.text
+
+
+def test_unfinished_import_is_marked_interrupted_after_app_restart(
+    web_database: Path,
+) -> None:
+    from telegram_knowledge_base.domain.models import ImportJobState
+    from telegram_knowledge_base.web.app import create_app
+
+    Repository(web_database).save_import_job_state(
+        ImportJobState(
+            job_id="synthetic-job-id",
+            status="running",
+            started_at="2026-12-02T00:00:00Z",
+            updated_at="2026-12-02T00:00:01Z",
+            total_bytes=1000,
+            completed_bytes=250,
+            total_files=2,
+            completed_files=1,
+        )
+    )
+
+    restarted = create_app()
+
+    assert restarted.state.repository.get_import_job_state().status == "interrupted"
+
+
+def test_restart_does_not_mark_import_interrupted_while_lock_is_held(
+    web_database: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.lock import AccountLock
+    from telegram_knowledge_base.config.settings import load_settings
+    from telegram_knowledge_base.domain.models import ImportJobState
+    from telegram_knowledge_base.web.app import create_app
+
+    Repository(web_database).save_import_job_state(
+        ImportJobState(
+            job_id="synthetic-job-id",
+            status="running",
+            started_at="2026-12-02T00:00:00Z",
+            updated_at="2026-12-02T00:00:01Z",
+            total_bytes=1000,
+            completed_bytes=250,
+            total_files=2,
+            completed_files=1,
+        )
+    )
+    lock_path = load_settings().data_dir / "inbox-import.lock"
+
+    with AccountLock(lock_path):
+        restarted = create_app()
+
+    assert restarted.state.repository.get_import_job_state().status == "running"
 
 
 def test_source_deletion_preview_is_read_only_and_shows_impact(
@@ -1460,6 +1676,8 @@ def test_sources_page_separates_import_folders_and_imported_sources(
 def test_added_import_folder_persists_and_imports_nested_exports(
     client: TestClient, web_database: Path, tmp_path: Path
 ) -> None:
+    from time import sleep
+
     token = _setup_session(client)
     folder = tmp_path / "Telegram Desktop"
     export = folder / "Channel" / "ChatExport_2026-12-01" / "result.json"
@@ -1488,6 +1706,20 @@ def test_added_import_folder_persists_and_imports_nested_exports(
     )
 
     assert imported.status_code == 303
+    status = client.get("/sources/import-status")
+    for _ in range(100):
+        if status.status_code == 200 and status.json()["status"] in {
+            "completed",
+            "completed_with_errors",
+            "failed",
+            "cancelled",
+        }:
+            break
+        sleep(0.02)
+        status = client.get("/sources/import-status")
+
+    assert status.status_code == 200
+    assert status.json()["status"] == "completed"
     assert repository.count_posts() == posts_before + 2
     assert "Plain synthetic post" not in client.get("/sources").text
 

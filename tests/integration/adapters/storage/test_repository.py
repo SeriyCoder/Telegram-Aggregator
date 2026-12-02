@@ -71,6 +71,31 @@ def test_sources_can_be_enabled_and_disabled(repository: Repository) -> None:
     assert repository.list_sources() == [source]
 
 
+def test_import_job_state_survives_repository_recreation_without_paths(
+    repository: Repository,
+) -> None:
+    from telegram_knowledge_base.domain.models import ImportJobState
+
+    state = ImportJobState(
+        job_id="synthetic-job-id",
+        status="running",
+        started_at="2026-12-02T00:00:00Z",
+        updated_at="2026-12-02T00:00:01Z",
+        total_bytes=1000,
+        completed_bytes=250,
+        total_files=2,
+        completed_files=1,
+        imported_files=1,
+        remaining_files=1,
+    )
+
+    repository.save_import_job_state(state)
+    reopened = Repository(repository.database).get_import_job_state()
+
+    assert reopened == state
+    assert "private-export-path" not in repr(reopened)
+
+
 def test_source_deletion_preview_reports_exact_impact_without_mutation(
     repository: Repository,
 ) -> None:

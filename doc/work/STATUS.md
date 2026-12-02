@@ -30,3 +30,4 @@
 | 2026-12-02 | FUTURE-22 | Удаление источников и их данных | `doc/work/archive/phase-1/FUTURE-22-memo.md`, `FUTURE-22-test-plan.md` |
 | 2026-12-02 | FUTURE-21 | Дополнительные папки импорта с нативным выбором | `doc/work/archive/phase-1/FUTURE-21-memo.md`, `FUTURE-21-test-plan.md` |
 | 2026-12-02 | FUTURE-23 | Корректировки ленты и фильтров | `doc/work/archive/phase-1/FUTURE-23-memo.md`, `FUTURE-23-test-plan.md` |
+| 2026-12-02 | FUTURE-24 | Фоновый импорт с достоверным индикатором прогресса | `doc/work/archive/phase-1/FUTURE-24-memo.md`, `FUTURE-24-test-plan.md` |

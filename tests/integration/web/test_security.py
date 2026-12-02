@@ -221,6 +221,40 @@ def test_import_inbox_route_requires_csrf_and_loopback_origin(
     assert repository.count_posts() == post_count
 
 
+def test_import_cancel_requires_authentication_csrf_and_loopback_origin(
+    client: TestClient,
+) -> None:
+    unauthenticated = client.post(
+        "/sources/import-inbox/cancel", follow_redirects=False
+    )
+    assert unauthenticated.status_code == 303
+    assert unauthenticated.headers["location"] in {"/login", "/setup"}
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/sources").text)
+    missing_token = client.post(
+        "/sources/import-inbox/cancel",
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/sources/import-inbox/cancel",
+        data={"csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert missing_token.status_code in {400, 403}
+    assert foreign_origin.status_code in {400, 403}
+
+
 def test_source_deletion_routes_require_authentication(
     client: TestClient, web_database: Path
 ) -> None:

@@ -1,16 +1,19 @@
 """Local web adapter. FastAPI dependencies intentionally use call defaults."""
 # ruff: noqa: B008
 
+import logging
 import secrets
 from collections.abc import Iterable
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event, Thread
 from typing import Any, Literal, cast
 from urllib.parse import urlencode, urlsplit
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -49,6 +52,7 @@ from telegram_knowledge_base.application.feed import (
 )
 from telegram_knowledge_base.application.importing import (
     import_export_inbox,
+    inbox_has_candidates,
     registered_import_roots,
 )
 from telegram_knowledge_base.application.knowledge import (
@@ -65,6 +69,7 @@ from telegram_knowledge_base.application.knowledge import (
     set_tag_rule_enabled,
     update_tag_catalog,
 )
+from telegram_knowledge_base.application.ports import ImportJobStore
 from telegram_knowledge_base.application.sources import (
     delete_sources,
     preview_source_deletion,
@@ -92,6 +97,9 @@ from telegram_knowledge_base.config.import_paths import (
 )
 from telegram_knowledge_base.config.settings import Settings, load_settings
 from telegram_knowledge_base.domain.models import (
+    ImportJobState,
+    ImportJobStatus,
+    ImportProgress,
     PostQuery,
     SourceDeletionSummary,
     TaggingRun,
@@ -112,6 +120,8 @@ _SESSION_COOKIE = "session"
 _CSRF_COOKIE = "csrf"
 _SESSION_SECONDS = int(DEFAULT_SESSION_TTL.total_seconds())
 _REMEMBERED_SESSION_SECONDS = int(REMEMBERED_SESSION_TTL.total_seconds())
+_ACTIVE_IMPORT_STATUSES = frozenset({"queued", "running", "cancel_requested"})
+_LOGGER = logging.getLogger(__name__)
 _PACKAGE = Path(__file__).resolve().parent
 _EXPECTED_ORIGIN = "http://127.0.0.1:8765"
 _IMPORT_PATH_ERRORS = {
@@ -124,6 +134,87 @@ _IMPORT_PATH_ERRORS = {
 }
 
 
+def _utc_timestamp() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _recover_interrupted_import(store: ImportJobStore, lock_path: Path) -> None:
+    state = store.get_import_job_state()
+    if state is None or state.status not in _ACTIVE_IMPORT_STATUSES:
+        return
+    lock = AccountLock(lock_path)
+    try:
+        lock.__enter__()
+    except AccountInUse:
+        return
+    try:
+        state = store.get_import_job_state()
+        if state is not None and state.status in _ACTIVE_IMPORT_STATUSES:
+            store.save_import_job_state(
+                replace(
+                    state,
+                    status="interrupted",
+                    updated_at=_utc_timestamp(),
+                )
+            )
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _import_status_payload(state: ImportJobState | None) -> dict[str, int | str | None]:
+    if state is None:
+        return {
+            "status": "idle",
+            "error_category": None,
+            "total_bytes": 0,
+            "completed_bytes": 0,
+            "total_files": 0,
+            "completed_files": 0,
+            "imported_files": 0,
+            "duplicate_files": 0,
+            "disabled_files": 0,
+            "error_files": 0,
+            "remaining_files": 0,
+        }
+    return {
+        "status": state.status,
+        "error_category": state.error_category,
+        "total_bytes": state.total_bytes,
+        "completed_bytes": state.completed_bytes,
+        "total_files": state.total_files,
+        "completed_files": state.completed_files,
+        "imported_files": state.imported_files,
+        "duplicate_files": state.duplicate_files,
+        "disabled_files": state.disabled_files,
+        "error_files": state.error_files,
+        "remaining_files": state.remaining_files,
+    }
+
+
+def _import_status_label(state: ImportJobState | None, has_candidates: bool) -> str:
+    if state is None:
+        return "Проверка ещё не запускалась." if has_candidates else "Новых файлов нет."
+    if state.status == "queued":
+        return "Подготовка импорта…"
+    if state.status in {"running", "cancel_requested"}:
+        return (
+            "Отмена будет выполнена после текущего файла."
+            if state.status == "cancel_requested"
+            else "Импорт выполняется."
+        )
+    if state.status == "cancelled":
+        return "Импорт отменён. Завершённые файлы сохранены."
+    if state.status == "interrupted":
+        return "Импорт был прерван. Запустите проверку повторно."
+    if state.status == "failed":
+        return "Импорт остановлен из-за ошибки. Запустите проверку повторно."
+    if state.error_files:
+        return "Импорт завершён с ошибками отдельных файлов."
+    if state.imported_files == 0 and state.disabled_files == 0:
+        return "Новых файлов нет."
+    return "Импорт завершён."
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     current = settings or load_settings()
     current.inbox_dir.mkdir(parents=True, exist_ok=True)
@@ -131,12 +222,93 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Telegram Knowledge Base", docs_url=None, redoc_url=None)
     app.state.repository = Repository(current.database_path)
     app.state.settings = current
-    app.state.last_inbox_report = None
-    app.state.inbox_import_busy = False
+    app.state.import_job_id = None
+    app.state.import_cancel_event = None
     app.state.last_hashtag_report = None
     app.state.tagging_engine = LocalTaggingEngine()
     app.state.folder_picker = FolderDialog()
+    _recover_interrupted_import(
+        app.state.repository, current.data_dir / "inbox-import.lock"
+    )
     templates = Jinja2Templates(directory=str(_PACKAGE / "templates"))
+
+    def run_import_job(lock: AccountLock, job_id: str, cancel_event: Event) -> None:
+        store = cast(Repository, app.state.repository)
+        try:
+            state = store.get_import_job_state()
+            if state is None or state.job_id != job_id:
+                return
+            if state.status == "queued":
+                store.save_import_job_state(
+                    replace(state, status="running", updated_at=_utc_timestamp())
+                )
+            elif state.status == "cancel_requested":
+                cancel_event.set()
+            elif state.status != "running":
+                return
+
+            def save_progress(progress: ImportProgress) -> None:
+                current_state = store.update_import_job_progress(job_id, progress)
+                if (
+                    current_state is not None
+                    and current_state.status == "cancel_requested"
+                ):
+                    cancel_event.set()
+
+            report = import_export_inbox(
+                store,
+                current.inbox_dir,
+                extra_dirs=registered_import_roots(store),
+                progress_callback=save_progress,
+                cancel_event=cancel_event,
+            )
+            state = store.get_import_job_state()
+            if state is None or state.job_id != job_id:
+                return
+            status: ImportJobStatus = (
+                "cancelled"
+                if report.cancelled
+                else "completed_with_errors"
+                if report.error_files
+                else "completed"
+            )
+            store.save_import_job_state(
+                replace(
+                    state,
+                    status=status,
+                    updated_at=_utc_timestamp(),
+                    error_category="file_errors" if report.error_files else None,
+                    total_bytes=report.total_bytes,
+                    completed_bytes=report.completed_bytes,
+                    total_files=report.total_files,
+                    completed_files=report.completed_files,
+                    imported_files=report.imported_files,
+                    duplicate_files=report.duplicate_files,
+                    disabled_files=report.disabled_files,
+                    error_files=report.error_files,
+                    remaining_files=report.remaining_count,
+                )
+            )
+        except Exception:
+            state = store.get_import_job_state()
+            if state is not None and state.job_id == job_id:
+                store.save_import_job_state(
+                    replace(
+                        state,
+                        status="failed",
+                        updated_at=_utc_timestamp(),
+                        error_category="unexpected_error",
+                        remaining_files=max(
+                            state.total_files - state.completed_files, 0
+                        ),
+                    )
+                )
+            _LOGGER.error("Background inbox import failed; details were withheld.")
+        finally:
+            if app.state.import_job_id == job_id:
+                app.state.import_job_id = None
+                app.state.import_cancel_event = None
+            lock.__exit__(None, None, None)
 
     def sources_response(
         request: Request,
@@ -147,6 +319,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         directory_error: str | None = None,
         status_code: int = 200,
     ) -> Response:
+        import_job = store.get_import_job_state()
+        has_candidates = inbox_has_candidates(store, current.inbox_dir)
         response = content_response(
             request,
             templates,
@@ -158,8 +332,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "import_directories": store.list_import_directories(),
                 "import_directory_error": directory_error,
                 "inbox_imports": store.list_export_imports(),
-                "last_inbox_report": app.state.last_inbox_report,
-                "inbox_import_busy": app.state.inbox_import_busy,
+                "import_job": import_job,
+                "import_status_label": _import_status_label(import_job, has_candidates),
+                "import_active": (
+                    import_job is not None
+                    and import_job.status in _ACTIVE_IMPORT_STATUSES
+                ),
+                "import_notice": (
+                    "busy" if request.query_params.get("import") == "busy" else None
+                ),
                 "source_deletion_preview": deletion_preview,
                 "source_deletion_error": deletion_error,
             },
@@ -1564,6 +1745,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         return sources_response(request, store)
 
+    @app.get("/sources/import-status")
+    def sources_import_status(
+        store: Repository = Depends(authenticated),
+    ) -> JSONResponse:
+        return JSONResponse(
+            _import_status_payload(store.get_import_job_state()),
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.post("/sources/import-inbox")
     def sources_import_inbox(
         request: Request,
@@ -1571,16 +1761,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
+        lock = AccountLock(current.data_dir / "inbox-import.lock")
         try:
-            with AccountLock(current.data_dir / "inbox-import.lock"):
-                app.state.last_inbox_report = import_export_inbox(
-                    store,
-                    current.inbox_dir,
-                    extra_dirs=registered_import_roots(store),
-                )
-                app.state.inbox_import_busy = False
+            lock.__enter__()
         except AccountInUse:
-            app.state.inbox_import_busy = True
+            return RedirectResponse(
+                "/sources?import=busy#import-inbox", status_code=303
+            )
+
+        job_id = uuid4().hex
+        started_at = _utc_timestamp()
+        state = ImportJobState(
+            job_id=job_id,
+            status="queued",
+            started_at=started_at,
+            updated_at=started_at,
+        )
+        cancel_event = Event()
+        handed_off = False
+        try:
+            store.save_import_job_state(state)
+            app.state.import_job_id = job_id
+            app.state.import_cancel_event = cancel_event
+            worker = Thread(
+                target=run_import_job,
+                args=(lock, job_id, cancel_event),
+                name="tkb-inbox-import",
+                daemon=True,
+            )
+            try:
+                worker.start()
+            except RuntimeError:
+                store.save_import_job_state(
+                    replace(
+                        state,
+                        status="failed",
+                        updated_at=_utc_timestamp(),
+                        error_category="worker_start_failed",
+                    )
+                )
+                raise HTTPException(
+                    status_code=503, detail="Не удалось запустить локальный импорт."
+                ) from None
+            handed_off = True
+        finally:
+            if not handed_off:
+                if app.state.import_job_id == job_id:
+                    app.state.import_job_id = None
+                    app.state.import_cancel_event = None
+                lock.__exit__(None, None, None)
+        return RedirectResponse("/sources#import-inbox", status_code=303)
+
+    @app.post("/sources/import-inbox/cancel")
+    def sources_cancel_import(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        state = store.get_import_job_state()
+        if state is not None and store.request_import_cancellation(state.job_id):
+            if app.state.import_job_id == state.job_id:
+                cancel_event = app.state.import_cancel_event
+                if cancel_event is not None:
+                    cancel_event.set()
         return RedirectResponse("/sources#import-inbox", status_code=303)
 
     def add_import_directory_response(

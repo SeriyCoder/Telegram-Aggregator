@@ -70,6 +70,61 @@ class InboxImportItem:
 class InboxImportReport:
     files: list[InboxImportItem]
     remaining_count: int
+    total_bytes: int = 0
+    completed_bytes: int = 0
+    total_files: int = 0
+    completed_files: int = 0
+    imported_files: int = 0
+    duplicate_files: int = 0
+    disabled_files: int = 0
+    error_files: int = 0
+    cancelled: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ImportProgress:
+    total_bytes: int
+    completed_bytes: int
+    total_files: int
+    completed_files: int
+    imported_files: int
+    duplicate_files: int
+    disabled_files: int
+    error_files: int
+    remaining_files: int
+
+
+ImportJobStatus = Literal[
+    "queued",
+    "running",
+    "cancel_requested",
+    "completed",
+    "completed_with_errors",
+    "cancelled",
+    "interrupted",
+    "failed",
+]
+ImportJobErrorCategory = Literal[
+    "file_errors", "unexpected_error", "worker_start_failed"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class ImportJobState:
+    job_id: str
+    status: ImportJobStatus
+    started_at: str
+    updated_at: str
+    error_category: ImportJobErrorCategory | None = None
+    total_bytes: int = 0
+    completed_bytes: int = 0
+    total_files: int = 0
+    completed_files: int = 0
+    imported_files: int = 0
+    duplicate_files: int = 0
+    disabled_files: int = 0
+    error_files: int = 0
+    remaining_files: int = 0
 
 
 @dataclass(frozen=True, slots=True)

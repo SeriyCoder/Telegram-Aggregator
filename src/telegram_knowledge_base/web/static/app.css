@@ -390,6 +390,21 @@ form .source-delete-check, form .source-delete-confirm { display: flex; }
 .import-directory-manual { margin: .5rem 0 1rem; }
 .import-directory-manual summary { color: #175cd3; cursor: pointer; }
 #import-inbox code { overflow-wrap: anywhere; }
+.import-job {
+  background: #f7f9fc;
+  border: 1px solid #d5dbe5;
+  border-radius: .6rem;
+  margin: .75rem 0;
+  max-width: 42rem;
+  min-width: 0;
+  padding: .8rem;
+}
+.import-job-message { font-weight: 700; margin: 0 0 .5rem; }
+.import-progress { display: block; height: 1rem; margin: .5rem 0; max-width: 100%; width: 40rem; }
+.import-progress[hidden] { display: none; }
+#import-file-counts, #import-progress-text { overflow-wrap: anywhere; }
+#import-start-form, #import-cancel-form { margin: .5rem 0; }
+#import-cancel-form[hidden] { display: none; }
 .deletion-help { margin: .75rem 0 1rem; }
 .deletion-help summary { color: #175cd3; cursor: pointer; font-weight: 700; }
 .deletion-summary-list { display: grid; gap: .75rem; }

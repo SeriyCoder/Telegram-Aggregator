@@ -6,6 +6,8 @@ from telegram_knowledge_base.domain.models import (
     FeedHistoryState,
     FilterRule,
     ImportDirectory,
+    ImportJobState,
+    ImportProgress,
     Post,
     PostPage,
     PostQuery,
@@ -124,6 +126,18 @@ class ImportDirectoryStore(Protocol):
     def add_import_directory(self, path: str, key: str) -> ImportDirectory: ...
 
     def remove_import_directory(self, directory_id: int) -> None: ...
+
+
+class ImportJobStore(Protocol):
+    def get_import_job_state(self) -> ImportJobState | None: ...
+
+    def save_import_job_state(self, state: ImportJobState) -> None: ...
+
+    def update_import_job_progress(
+        self, job_id: str, progress: ImportProgress
+    ) -> ImportJobState | None: ...
+
+    def request_import_cancellation(self, job_id: str) -> bool: ...
 
 
 class KnowledgeStore(Protocol):
