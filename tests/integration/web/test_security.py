@@ -8,6 +8,66 @@ from web_helpers import csrf_token
 from telegram_knowledge_base.adapters.storage.repository import Repository
 
 
+def test_udr15_import_page_requires_authentication(client: TestClient) -> None:
+    response = client.get("/imports", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] in {"/login", "/setup"}
+
+
+def test_udr13_scheduler_status_does_not_expose_protected_pages_without_login(
+    client: TestClient,
+) -> None:
+    for path in (
+        "/",
+        "/filters",
+        "/collections",
+        "/tags",
+        "/sources",
+        "/imports",
+        "/scheduler",
+    ):
+        response = client.get(path, follow_redirects=False)
+        assert response.status_code == 303
+        assert 'id="scheduler-check-status"' not in response.text
+
+
+def test_udr14_rule_mutations_keep_auth_csrf_and_origin_protection(
+    client: TestClient, web_database: Path
+) -> None:
+    repository = Repository(web_database)
+    rule = repository.create_filter_rule("include", "synthetic rule")
+    actions = [
+        ("/filters", {"kind": "exclude", "phrase": "synthetic"}),
+        (f"/filters/{rule.id}/toggle", {"enabled": ""}),
+        (f"/filters/{rule.id}/delete", {}),
+    ]
+    for path, data in actions:
+        assert client.post(path, data=data).status_code == 303
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/").text)
+    for path, data in actions:
+        missing = client.post(
+            path, data=data, headers={"Origin": "http://127.0.0.1:8765"}
+        )
+        foreign = client.post(
+            path,
+            data={**data, "csrf_token": token},
+            headers={"Origin": "https://evil.invalid"},
+        )
+        assert missing.status_code in {400, 403}
+        assert foreign.status_code in {400, 403}
+    assert repository.list_filter_rules() == [rule]
+
+
 def test_content_routes_do_not_serve_database_or_source_paths(
     client: TestClient,
 ) -> None:
@@ -436,6 +496,50 @@ def test_source_deletion_routes_require_csrf_and_loopback_origin(
     assert foreign_origin.status_code in {400, 403}
     assert {source.telegram_id for source in repository.list_sources()} == source_ids
     assert repository.count_posts() == posts_before
+
+
+def test_import_exclusion_removal_requires_authentication_csrf_and_loopback_origin(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import Source
+
+    repository = Repository(web_database)
+    repository.save_import(Source("9012345", None, "Private title", True, True), [])
+    repository.delete_sources(["9012345"])
+    before = repository.list_import_exclusions()
+
+    unauthenticated = client.post(
+        "/sources/import-exclusions/9012345/remove",
+        data={"csrf_token": "synthetic-token"},
+        follow_redirects=False,
+    )
+    assert unauthenticated.status_code in {302, 303}
+    assert unauthenticated.headers["location"] in {"/login", "/setup"}
+
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/sources").text)
+    missing_token = client.post(
+        "/sources/import-exclusions/9012345/remove",
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/sources/import-exclusions/9012345/remove",
+        data={"csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert missing_token.status_code in {400, 403}
+    assert foreign_origin.status_code in {400, 403}
+    assert repository.list_import_exclusions() == before
 
 
 def test_assignment_preparation_requires_auth_csrf_and_valid_target(

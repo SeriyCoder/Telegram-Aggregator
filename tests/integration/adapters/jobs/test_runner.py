@@ -87,6 +87,33 @@ def test_sync_cycle_records_safe_final_state(
     assert "synthetic" not in repr(state)
 
 
+def test_scheduled_cycle_skips_persistently_excluded_channel_and_records_counts(
+    repository: Repository, data_dir: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    repository.save_import(
+        Source("111", None, "Alpha", True, True),
+        [Post(1, "synthetic removed post", "2026-01-01T00:00:00Z")],
+    )
+    repository.delete_sources(["111"])
+    (data_dir / "inbox" / "beta.json").write_text(
+        _document(222, "Beta"), encoding="utf-8"
+    )
+
+    report = _runner(repository, data_dir).run_sync()
+
+    state = repository.get_knowledge_job_state()
+    assert report.excluded_files == 1
+    assert report.imported_files == 1
+    assert {source.telegram_id for source in repository.list_sources()} == {"222"}
+    assert state is not None
+    assert state.excluded_files == 1
+    assert state.imported_files == 1
+    assert str(data_dir) not in repr(state)
+    assert "synthetic" not in repr(state)
+
+
 def test_cycle_refuses_to_start_while_import_lock_is_held(
     repository: Repository, data_dir: Path
 ) -> None:

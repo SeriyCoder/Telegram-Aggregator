@@ -14,6 +14,7 @@
   const labels = {
     idle: panel.dataset.labelIdle,
     no_new_files: panel.dataset.labelNoNewFiles,
+    excludedFiles: panel.dataset.labelExcludedFiles,
     queued: panel.dataset.labelQueued,
     running: panel.dataset.labelRunning,
     cancel_requested: panel.dataset.labelCancelRequested,
@@ -47,8 +48,13 @@
       Number(state.imported_files) === 0 &&
       Number(state.disabled_files) === 0 &&
       Number(state.error_files) === 0;
+    const excludedFiles = Number(state.excluded_files) || 0;
     statusText.textContent = hasNoNewFiles
-      ? labels.no_new_files
+      ? excludedFiles > 0
+        ? fillTemplate(labels.excludedFiles, {
+            count: formatter.format(excludedFiles),
+          })
+        : labels.no_new_files
       : labels[state.status] || labels.failed;
     const active = activeStatuses.has(state.status);
     startButton.disabled = active;
@@ -88,6 +94,7 @@
       imported: formatter.format(Number(state.imported_files) || 0),
       duplicates: formatter.format(Number(state.duplicate_files) || 0),
       disabled: formatter.format(Number(state.disabled_files) || 0),
+      excluded: formatter.format(excludedFiles),
       errors: formatter.format(Number(state.error_files) || 0),
       remaining: formatter.format(Number(state.remaining_files) || 0),
     });

@@ -84,8 +84,8 @@ class InboxImportReport:
     imported_files: int = 0
     duplicate_files: int = 0
     disabled_files: int = 0
-    error_files: int = 0
     excluded_files: int = 0
+    error_files: int = 0
     cancelled: bool = False
 
 
@@ -132,6 +132,7 @@ class ImportJobState:
     imported_files: int = 0
     duplicate_files: int = 0
     disabled_files: int = 0
+    excluded_files: int = 0
     error_files: int = 0
     remaining_files: int = 0
 
@@ -187,6 +188,12 @@ class SchedulerSettings:
 class SchedulerExclusion:
     telegram_id: str
     title: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportExclusion:
+    telegram_id: str
+    title: str
 
 
 @dataclass(frozen=True, slots=True)

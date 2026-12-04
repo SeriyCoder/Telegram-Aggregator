@@ -5,22 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Telegram Knowledge Base{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css">
+  {% block page_scripts %}{% endblock %}
   <script src="/static/app.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Перейти к содержимому</a>
   <header class="site-header">
-    <a class="brand" href="/">Личная база знаний</a>
+    <div class="site-header-main">
+      <a class="brand" href="/">Личная база знаний</a>
+      {% if authenticated %}
+      <nav aria-label="Основная навигация">
+        <a href="/" {% if current_section == "/" %}aria-current="page"{% endif %}>Лента</a>
+        <a href="/collections" {% if current_section == "/collections" %}aria-current="page"{% endif %}>Сборники</a>
+        <a href="/tags" {% if current_section == "/tags" %}aria-current="page"{% endif %}>Теги</a>
+        <a href="/sources" {% if current_section == "/sources" %}aria-current="page"{% endif %}>Источники</a>
+        <a href="/imports" {% if current_section == "/imports" %}aria-current="page"{% endif %}>Импорт каналов</a>
+        <a href="/scheduler" {% if current_section == "/scheduler" %}aria-current="page"{% endif %}>Планировщик</a>
+        <a href="/logout">Выйти</a>
+      </nav>
+      {% endif %}
+    </div>
     {% if authenticated %}
-    <nav aria-label="Основная навигация">
-      <a href="/">Лента</a>
-      <a href="/collections">Сборники</a>
-      <a href="/tags">Теги</a>
-      <a href="/filters">Фильтры</a>
-      <a href="/sources">Источники</a>
-      <a href="/scheduler">Планировщик{% if scheduler_attention %} — Требуется проверка{% endif %}</a>
-      <a href="/logout">Выйти</a>
-    </nav>
+    <div class="site-header-status">
+      <a id="scheduler-check-status" href="/scheduler">{% if scheduler_attention %}Требуется проверка{% else %}Проверка актуальна{% endif %}</a>
+    </div>
     {% endif %}
   </header>
   <main id="main">

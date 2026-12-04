@@ -1,24 +1,15 @@
 {% extends "base.html" %}
 {% block title %}Источники{% endblock %}
-{% macro export_instructions(channel_name) -%}
-<details>
-  <summary>Как вручную экспортировать «{{ channel_name }}»</summary>
-  <ol>
-    <li>Откройте канал в Telegram Desktop и выберите «Экспорт истории чата».</li>
-    <li>Выберите JSON, снимите отметки со всех типов медиа и задайте нужный период.</li>
-    <li>Сохраните экспорт в основную или одну из добавленных папок импорта.</li>
-    <li>Вернитесь сюда и нажмите «Проверить все папки».</li>
-  </ol>
-  <p>Приложение не входит в Telegram и не управляет Telegram Desktop. Напоминание само по себе не создаёт источник или публикации.</p>
-</details>
-{%- endmacro %}
+{% block page_scripts %}<script src="/static/sources-list.js" defer></script>{% endblock %}
 {% block content %}
 <h1>Источники</h1>
+<p>Для добавления новых публикаций откройте <a href="/imports#import-inbox">импорт каналов и инструкцию по экспорту</a>.</p>
 {% if source_deletion_error %}
 <p class="notice error" role="alert">{{ source_deletion_error }}</p>
 {% endif %}
-<section class="panel" id="export-targets">
-  <h2>Напоминания об экспорте</h2>
+<details class="panel export-target-panel" id="export-targets"{% if export_target_error %} open{% endif %}>
+  <summary><h2>Напоминания об экспорте</h2></summary>
+  <div class="export-target-content">
   <p>Добавьте выбранные каналы, чтобы сохранить их отдельно от уже импортированных источников. Экспорт выполняется вручную в Telegram Desktop.</p>
   {% if export_target_error %}
   <p class="notice error" role="alert">{{ export_target_error }}</p>
@@ -44,7 +35,6 @@
       {% elif matches|length > 1 %}
       <p class="muted">Найдено несколько совпадений по username. Проверьте импортированные источники ниже вручную.</p>
       {% endif %}
-      {{ export_instructions(target.name) }}
       <form method="post" action="/sources/export-targets/{{ target.id }}/delete">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button class="secondary" type="submit">Удалить напоминание</button>
@@ -55,146 +45,21 @@
   {% else %}
   <p class="muted">Напоминаний пока нет. Уже импортированные каналы показаны ниже.</p>
   {% endif %}
-</section>
-<section class="panel" id="import-inbox">
-  <h2 id="import-directories">Папки импорта</h2>
-  {% if import_directory_error %}
-  <p class="notice error" role="alert">{{ import_directory_error }}</p>
-  {% endif %}
-  <p>Основная папка — положите сюда JSON-экспорты Telegram Desktop или папки экспорта:</p>
-  <p><code>{{ inbox_dir }}</code></p>
-  <h3>Добавленные папки</h3>
-  {% if import_directories %}
-  <ul class="import-directory-list">
-    {% for directory in import_directories %}
-    <li>
-      <code>{{ directory.path }}</code>
-      <form method="post" action="/sources/import-directories/{{ directory.id }}/delete">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button class="secondary" type="submit">Убрать из списка</button>
-      </form>
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <p class="muted">Дополнительных папок нет.</p>
-  {% endif %}
-  <form method="post" action="/sources/import-directories/browse" class="import-directory-pick">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">Добавить папку…</button>
-    <span class="muted">Откроется окно Windows «Выбор папки»; выбранная папка сразу добавится в список.</span>
-  </form>
-  <details class="import-directory-manual">
-    <summary>Ввести путь вручную</summary>
-    <form method="post" action="/sources/import-directories" class="import-directory-add">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label for="import-directory-path">Полный путь к папке</label>
-      <input id="import-directory-path" type="text" name="path" required
-        placeholder="C:\Users\...\Downloads\Telegram Desktop" autocomplete="off" spellcheck="false">
-      <button class="secondary" type="submit">Добавить по пути</button>
-    </form>
-  </details>
-  {% if import_notice == "busy" %}
-  <p class="notice" role="status">Импорт уже выполняется в другом окне или команде. Дождитесь его завершения.</p>
-  {% endif %}
-  <section class="import-job" id="import-job-status"
-    data-status-url="/sources/import-status"
-    data-initial-status="{{ import_job.status if import_job else 'idle' }}"
-    data-poll-interval="1000"
-    data-units="Б|КиБ|МиБ|ГиБ"
-    data-byte-template="{completed} / {total} проверено ({percent}%)."
-    data-count-template="Обработано файлов: {completed}/{total}; импортировано: {imported}; дубликатов: {duplicates}; отключённых: {disabled}; ошибок: {errors}; осталось: {remaining}."
-    data-label-idle="Проверка ещё не запускалась."
-    data-label-no-new-files="Новых файлов нет."
-    data-label-queued="Подготовка импорта…"
-    data-label-running="Импорт выполняется."
-    data-label-cancel-requested="Отмена будет выполнена после текущего файла."
-    data-label-completed="Импорт завершён."
-    data-label-completed-with-errors="Импорт завершён с ошибками отдельных файлов."
-    data-label-cancelled="Импорт отменён. Завершённые файлы сохранены."
-    data-label-interrupted="Импорт был прерван. Запустите проверку повторно."
-    data-label-failed="Импорт остановлен из-за ошибки. Запустите проверку повторно."
-    data-poll-error="Не удалось обновить статус. Обновите страницу для повторной проверки."
-    data-file-count-label="Файлы">
-    <p class="import-job-message" id="import-status-text" role="status" aria-live="polite">
-      {{ import_status_label }}
-    </p>
-    <progress id="import-progress" class="import-progress" max="100"
-      value="{% if import_job and import_job.total_bytes %}{{ import_job.completed_bytes * 100 // import_job.total_bytes }}{% else %}0{% endif %}"
-      aria-label="Доля проверенных байтов"
-      aria-valuetext="Прогресс пока не рассчитан"
-      {% if not import_job or not import_job.total_bytes %}hidden{% endif %}>
-      0%
-    </progress>
-    <p class="muted" id="import-progress-text">
-      {% if import_job and import_job.total_bytes %}
-      {{ import_job.completed_bytes }} / {{ import_job.total_bytes }} байт проверено
-      ({{ import_job.completed_bytes * 100 // import_job.total_bytes }}%).
-      {% endif %}
-    </p>
-    <p class="muted" id="import-file-counts">
-      {% if import_job %}
-      Обработано файлов: {{ import_job.completed_files }}/{{ import_job.total_files }};
-      импортировано: {{ import_job.imported_files }};
-      дубликатов: {{ import_job.duplicate_files }};
-      отключённых: {{ import_job.disabled_files }};
-      ошибок: {{ import_job.error_files }};
-      осталось: {{ import_job.remaining_files }}.
-      {% else %}
-      Файлы ещё не проверялись.
-      {% endif %}
-    </p>
-  </section>
-  <form method="post" action="/sources/import-inbox" id="import-start-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" {% if import_active %}disabled{% endif %}>Проверить все папки</button>
-  </form>
-  <form method="post" action="/sources/import-inbox/cancel" id="import-cancel-form"
-    {% if not import_active or import_job.status == "cancel_requested" %}hidden{% endif %}>
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button class="secondary" type="submit" {% if import_job and import_job.status == "cancel_requested" %}disabled{% endif %}>
-      Отменить после текущего файла
-    </button>
-  </form>
-  <p class="muted">Импорт выполняется в фоне. Статус обновляется автоматически; страницу можно обновить вручную. Отмена вступает в силу после завершения текущего файла.</p>
-  <details>
-    <summary>Папки импорта: как это работает</summary>
-    <ol>
-      <li>Экспортируйте историю канала или связанной группы в формате JSON.</li>
-      <li>Положите экспорт в основную папку или добавьте папку, где экспорты уже лежат, например <code>C:\Users\...\Downloads\Telegram Desktop</code>. Кнопка «Добавить папку…» открывает стандартное окно Windows «Выбор папки»; выбранная папка сразу добавляется в список. Окно может появиться поверх браузера или на панели задач. Путь можно и ввести вручную.</li>
-      <li>Нажмите «Проверить все папки». Добавление папки само ничего не импортирует.</li>
-    </ol>
-    <p>В основной папке читаются JSON-файлы в корне и <code>result.json</code> в подпапках первого уровня. В добавленной папке — JSON-файлы в корне и <code>result.json</code> во вложенных папках до трёх уровней, например <code>Telegram Desktop\Канал\ChatExport_2026-12-01\result.json</code>. Каждый экспорт распознаётся по содержимому, поэтому разные каналы в одной папке становятся разными источниками.</p>
-    <p>Уже обработанные файлы повторно не читаются, одинаковые копии в разных папках обрабатываются один раз. Повторные и пересекающиеся периоды безопасны: существующие публикации не дублируются. Ссылки, junction, сетевые пути и корень диска не поддерживаются.</p>
-    <p>За один запуск по всем папкам вместе обрабатывается не более 50 новых файлов; размер одного файла — до 512 МиБ. Остаток обработается следующим запуском.</p>
-    <p>«Убрать из списка» только перестаёт проверять папку: файлы, источники и публикации остаются. Чтобы удалить импортированные данные, выберите источники ниже и используйте предварительный просмотр удаления. Если после этого экспорт остаётся в проверяемой папке, следующий запуск импортирует его снова.</p>
-  </details>
-  <script src="/static/import-progress.js" defer></script>
-  {% if inbox_imports %}
-  <h3>Последние успешные импорты</h3>
-  <ul>
-    {% for item in inbox_imports %}
-    <li>
-      {{ item.source_title }} — новые: {{ item.new_posts }},
-      существующие: {{ item.existing_posts }},
-      пропущено: {{ item.skipped_messages }}; {{ item.imported_at }}
-    </li>
-    {% endfor %}
-  </ul>
-  {% endif %}
-</section>
+  </div>
+</details>
 {% if source_deletion_preview %}
 {% set totals = namespace(posts=0, assignments=0, bookmarks=0, pins=0, collections=0, imports=0) %}
 <section class="panel source-deletion-confirmation" aria-labelledby="source-deletion-heading">
-  <h2 id="source-deletion-heading">Проверьте удаление</h2>
+  <h2 id="source-deletion-heading" tabindex="-1">Проверьте удаление</h2>
   <p class="notice" role="alert">
     Удаление необратимо: будут удалены публикации и связанные назначения,
     закладки, закрепления, элементы снимков и история импорта выбранных источников.
-    Глобальные теги и правила, сборники и JSON-файлы останутся.
+    Глобальные теги и правила, сборники и JSON-файлы останутся. По умолчанию
+    источники будут исключены из будущего импорта.
   </p>
   <details class="deletion-help">
     <summary>Подробнее о последствиях</summary>
-    <p>SHA-256-записи удалятся вместе с источником, поэтому тот же экспорт можно будет импортировать снова. Выбранные источники в критериях сборников сохранятся, чтобы результат не расширился автоматически; после повторного импорта состав обновится только вручную.</p>
+    <p>SHA-256-записи удалятся вместе с источником. Чтобы канал не восстановился из оставшегося или изменённого экспорта, приложение сохранит только его Telegram ID и последнее известное название в списке исключений. Отдельный флажок ниже разрешает будущий повторный импорт; он не влияет на подтверждение удаления. Выбранные источники в критериях сборников сохранятся, чтобы результат не расширился автоматически; состав обновится только вручную.</p>
   </details>
   <div class="deletion-summary-list">
     {% for item in source_deletion_preview %}
@@ -234,6 +99,11 @@
     <input type="hidden" name="source_ids" value="{{ item.source_id }}">
     {% endfor %}
     <label class="source-delete-confirm">
+      <input type="checkbox" name="allow_reimport" value="on">
+      Разрешить повторный импорт выбранных источников
+    </label>
+    <p class="muted">Если флажок не установлен, после удаления сохранятся только Telegram ID и последнее известное название выбранных источников. Исходные файлы не меняются.</p>
+    <label class="source-delete-confirm">
       <input type="checkbox" name="confirm" value="on" required>
       Я понимаю, что это действие нельзя отменить
     </label>
@@ -242,31 +112,79 @@
   </form>
 </section>
 {% endif %}
-<h2 id="imported-sources">Импортированные источники</h2>
-<form id="source-delete-form" method="post" action="/sources/delete-preview" class="source-selection">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <button class="danger" type="submit" {% if not sources %}disabled{% endif %}>Предварительный просмотр удаления</button>
-</form>
-<section class="card-grid">
+<section class="panel" id="import-exclusions">
+  <h2>Исключены из импорта</h2>
+  <p>Эти источники не будут восстановлены при проверке папок. Разрешение только снимает запрет: публикации не восстанавливаются и импорт не запускается.</p>
+  {% if import_exclusions %}
+  <ul class="import-exclusion-list">
+    {% for exclusion in import_exclusions %}
+    <li>
+      <strong>{{ exclusion.title }}</strong>
+      <span class="muted">ID: {{ exclusion.telegram_id }}</span>
+      <form method="post" action="/sources/import-exclusions/{{ exclusion.telegram_id }}/remove">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="secondary" type="submit"
+          aria-label="Разрешить импорт: {{ exclusion.title }} (ID {{ exclusion.telegram_id }})">
+          Разрешить импорт
+        </button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">Исключённых источников пока нет.</p>
+  {% endif %}
+</section>
+<section class="source-list" aria-labelledby="imported-sources">
+  <h2 id="imported-sources">Импортированные источники</h2>
+  <p>Пауза исключает канал из новых импортов и автоматических циклов; уже начатая операция может завершиться. Сохранённые публикации остаются доступны, отдельные ручные действия с ними разрешены. Флажки используются только для удаления.</p>
+  <div id="source-list-controls">
+    <div class="source-filter-fields" hidden>
+      <label for="source-search">Поиск по названию или Telegram ID
+        <input id="source-search" type="search" autocomplete="off">
+      </label>
+      <label for="source-state-filter">Состояние
+        <select id="source-state-filter">
+          <option value="all">Все источники</option>
+          <option value="enabled">Работающие</option>
+          <option value="paused">Приостановленные</option>
+        </select>
+      </label>
+    </div>
+    <div class="source-selection-toolbar">
+      <form id="source-delete-form" method="post" action="/sources/delete-preview" class="source-selection" data-no-keep-position>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="danger" type="submit" {% if not sources %}disabled{% endif %}>Предварительный просмотр удаления</button>
+      </form>
+      <p id="source-selection-count" aria-live="polite" hidden></p>
+    </div>
+    <p id="source-list-status" class="muted" role="status" tabindex="-1"></p>
+  <div class="source-rows">
   {% for source in sources %}
-  <article class="panel">
-    <h2>{{ source.title }}</h2>
-    <p>{{ counts.get(source.telegram_id, 0) }} публикаций</p>
-    <p class="muted">{{ source.telegram_id }}</p>
-    {{ export_instructions(source.title) }}
+  <article class="source-row" data-source-id="{{ source.telegram_id }}" data-source-state="{% if source.enabled %}enabled{% else %}paused{% endif %}">
+    <div class="source-row-title">
+      <h3>{{ source.title }}</h3>
+      <span class="source-state {% if source.enabled %}source-state-enabled{% else %}source-state-paused{% endif %}">{% if source.enabled %}Работает{% else %}Приостановлен{% endif %}</span>
+    </div>
     <label class="source-delete-check">
       <input type="checkbox" name="source_ids" value="{{ source.telegram_id }}" form="source-delete-form">
       Выбрать для удаления
     </label>
-    <form method="post" action="/sources/{{ source.telegram_id }}/enabled">
+    <form method="post" action="/sources/{{ source.telegram_id }}/enabled" class="source-toggle" data-keep-path="/sources">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" name="enabled" value="{% if not source.enabled %}on{% endif %}">
-        {% if source.enabled %}Отключить{% else %}Включить{% endif %}
+      <button class="{% if source.enabled %}secondary{% else %}success{% endif %}" type="submit" name="enabled" value="{% if not source.enabled %}on{% endif %}">
+        {% if source.enabled %}Приостановить импорт и обработку{% else %}Возобновить импорт и обработку{% endif %}
       </button>
     </form>
+    <details class="source-details">
+      <summary>Сведения</summary>
+      <p>{{ counts.get(source.telegram_id, 0) }} публикаций · Telegram ID: {{ source.telegram_id }}</p>
+    </details>
   </article>
   {% else %}
-  <p class="empty">Источников ещё нет. Добавьте экспорт в папку импорта и нажмите «Проверить все папки».</p>
+  <p class="empty">Источников ещё нет. <a href="/imports#import-inbox">Импортируйте экспорт канала</a>.</p>
   {% endfor %}
+  </div>
+  </div>
 </section>
 {% endblock %}

@@ -284,7 +284,8 @@ def main() -> int:
             failed = sum(item.status == "error" for item in inbox_report.files)
             print(
                 f"Files: {len(inbox_report.files)}; imported: {imported}; "
-                f"errors: {failed}; remaining: {inbox_report.remaining_count}"
+                f"excluded: {inbox_report.excluded_files}; errors: {failed}; "
+                f"remaining: {inbox_report.remaining_count}"
             )
             return 0
         if arguments.command == "status":

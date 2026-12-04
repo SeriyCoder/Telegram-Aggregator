@@ -75,8 +75,73 @@ def test_import_inbox_cli_keeps_synchronous_report_contract(
     assert called
     assert capsys.readouterr().out.splitlines() == [
         "1. Synthetic channel New: 1 Existing: 0 Skipped: 0",
-        "Files: 1; imported: 1; errors: 0; remaining: 0",
+        "Files: 1; imported: 1; excluded: 0; errors: 0; remaining: 0",
     ]
+
+
+def test_import_inbox_cli_reports_permanent_exclusions_separately(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.domain.models import InboxImportItem, InboxImportReport
+
+    monkeypatch.setenv("TKB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(sys, "argv", ["telegram_knowledge_base", "import-inbox"])
+    monkeypatch.setattr(
+        "telegram_knowledge_base.__main__.import_export_inbox",
+        lambda *args, **kwargs: InboxImportReport(
+            files=[
+                InboxImportItem(
+                    status="imported",
+                    source_title="Synthetic channel",
+                    new_posts=1,
+                )
+            ],
+            remaining_count=0,
+            imported_files=1,
+            excluded_files=2,
+        ),
+    )
+
+    assert main() == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        "1. Synthetic channel New: 1 Existing: 0 Skipped: 0",
+        "Files: 1; imported: 1; excluded: 2; errors: 0; remaining: 0",
+    ]
+
+
+def test_direct_import_cli_refuses_a_permanently_excluded_source(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from telegram_knowledge_base.__main__ import main
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.domain.models import Source
+
+    data_dir = tmp_path / "data"
+    database = data_dir / "knowledge.sqlite3"
+    monkeypatch.setenv("TKB_DATA_DIR", str(data_dir))
+    initialize_database(database)
+    repository = Repository(database)
+    repository.save_import(
+        Source("1234567890", None, "Synthetic Channel", True, True), []
+    )
+    repository.delete_sources(["1234567890"])
+    export = FIXTURES / "public_channel.json"
+    monkeypatch.setattr(sys, "argv", ["telegram_knowledge_base", "import", str(export)])
+
+    assert main() != 0
+
+    output = capsys.readouterr()
+    assert "excluded" in output.err.lower()
+    assert "Synthetic Channel" not in output.out + output.err
+    assert repository.list_sources() == []
+    assert repository.count_posts() == 0
 
 
 def test_password_reset_is_local_and_never_echoes_the_password(

@@ -1,9 +1,13 @@
 import re
+from html.parser import HTMLParser
 from pathlib import Path
+from xml.etree.ElementTree import Element, SubElement
 
 import pytest
 from fastapi.testclient import TestClient
 from web_helpers import csrf_token
+
+from telegram_knowledge_base.adapters.storage.repository import Repository
 
 
 def test_login_and_setup_have_accessible_forms(client: TestClient) -> None:
@@ -80,6 +84,35 @@ def test_sources_page_exposes_accessible_multi_source_delete_control(
     assert "Предварительный просмотр удаления" in page.text
 
 
+def test_import_exclusion_has_accessible_source_specific_removal_action(
+    client: TestClient, web_database: Path
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    Repository(web_database).delete_sources(["1001"])
+
+    page = client.get("/sources")
+
+    assert page.status_code == 200
+    assert "Исключены из импорта" in page.text
+    assert re.search(
+        r'<form[^>]*method="post"[^>]*action="/sources/import-exclusions/1001/remove"',
+        page.text,
+    )
+    assert re.search(
+        r'<button[^>]*aria-label="Разрешить импорт: [^"]+"',
+        page.text,
+    )
+
+
 def test_sources_page_exposes_export_target_and_manual_export_instructions(
     client: TestClient,
 ) -> None:
@@ -101,7 +134,77 @@ def test_sources_page_exposes_export_target_and_manual_export_instructions(
     assert 'action="/sources/export-targets"' in page.text
     assert 'name="username"' in page.text
     assert "Telegram Desktop" in page.text
-    assert "Проверить все папки" in page.text
+    assert 'href="/imports#import-inbox"' in page.text
+    imports = client.get("/imports")
+    assert "Импортировать новые экспорты" in imports.text
+
+
+def test_export_reminders_are_preserved_inside_a_collapsed_accessible_section(
+    client: TestClient, web_database: Path
+) -> None:
+    repository = Repository(web_database)
+    target = repository.add_export_target("Market channel", "market_channel")
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/sources")
+    tree = _FeedMarkup(page.text).root
+    panel = tree.find(".//*[@id='export-targets']")
+    assert panel is not None
+    assert panel.tag == "details"
+    assert "open" not in panel.attrib
+    summary = panel.find("summary")
+    assert summary is not None
+    assert "Напоминания об экспорте" in "".join(summary.itertext())
+    assert panel.find(".//form[@action='/sources/export-targets']") is not None
+    delete_form = panel.find(
+        f".//form[@action='/sources/export-targets/{target.id}/delete']"
+    )
+    assert delete_form is not None
+    assert delete_form.find(".//input[@name='csrf_token']") is not None
+    assert "Market channel" in "".join(panel.itertext())
+    assert "@market_channel" in "".join(panel.itertext())
+
+    imports = _FeedMarkup(client.get("/imports").text).root
+    import_panel = imports.find(".//*[@id='import-inbox']")
+    assert import_panel is not None
+    assert tree.find(".//*[@id='import-inbox']") is None
+    assert "Папки импорта" in "".join(import_panel.itertext())
+    assert "Synthetic Tech" in page.text
+
+
+def test_export_reminder_validation_error_opens_the_reminder_section(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/sources").text)
+    response = client.post(
+        "/sources/export-targets",
+        data={"name": "", "username": "channel_name", "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert response.status_code == 400
+    panel = _FeedMarkup(response.text).root.find(".//*[@id='export-targets']")
+    assert panel is not None and "open" in panel.attrib
+    assert "Введите название канала." in "".join(panel.itertext())
+    assert panel.find(".//input[@name='csrf_token']") is not None
 
 
 @pytest.mark.deferred
@@ -231,6 +334,359 @@ def test_feed_groups_filters_and_keeps_tag_actions_in_one_closed_menu(
     assert "Interface" in settings.group(1) and "#hidden" in settings.group(1)
     assert 'action="/posts/9001/1/tags/hashtag-block"' in settings.group(1)
     assert 'action="/posts/9001/1/tags/hashtag-unblock"' in settings.group(1)
+
+
+class _FeedMarkup(HTMLParser):
+    """Keep element ancestry, including sections nested inside filter disclosures."""
+
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self.root = Element("document")
+        self.stack = [self.root]
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        node = SubElement(self.stack[-1], tag, {k: v or "" for k, v in attrs})
+        if (
+            tag
+            not in (
+                "area base br col embed hr img input link meta param source track wbr"
+            ).split()
+        ):
+            self.stack.append(node)
+
+    def handle_endtag(self, tag: str) -> None:
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i].tag == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data: str) -> None:
+        node = self.stack[-1]
+        if len(node):
+            node[-1].tail = (node[-1].tail or "") + data
+        else:
+            node.text = (node.text or "") + data
+
+
+@pytest.fixture
+def feed_client(client: TestClient) -> TestClient:
+    setup = client.get("/setup")
+    response = client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert response.status_code == 303
+    return client
+
+
+def test_udr13_current_section_and_subnavigation_are_semantically_identified(
+    feed_client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.tagging import TagSuggestionCandidate
+
+    token = csrf_token(feed_client.get("/").text)
+    created = feed_client.post(
+        "/collections",
+        data={"name": "Synthetic collection", "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    repository = Repository(web_database)
+    repository.save_tagging_analysis(
+        "1001",
+        "test-engine",
+        0.65,
+        [TagSuggestionCandidate("Synthetic", "synthetic", 0.5, 1, (("1001", 1),))],
+        [],
+    )
+    suggestion = repository.list_tag_suggestions("1001", engine_version=None)[0]
+    routes = {
+        "/": "/",
+        "/filters": "/",
+        "/collections": "/collections",
+        created.headers["location"]: "/collections",
+        "/tags": "/tags",
+        f"/tag-suggestions/{suggestion.id}/evidence": "/tags",
+        "/sources": "/sources",
+        "/imports": "/imports",
+        "/scheduler": "/scheduler",
+    }
+    for path, expected in routes.items():
+        response = feed_client.get(path)
+        assert response.status_code == 200
+        root = _FeedMarkup(response.text).root
+        nav = root.find(".//nav[@aria-label='Основная навигация']")
+        assert nav is not None
+        selected = nav.findall(".//a[@aria-current='page']")
+        assert len(selected) == 1, path
+        assert selected[0].get("href") == expected
+
+    for view in ("all", "mine", "suggestions", "rejected", "assignments"):
+        root = _FeedMarkup(feed_client.get(f"/tags?view={view}").text).root
+        nav = root.find(".//nav[@aria-label='Разделы работы с тегами']")
+        assert nav is not None
+        selected = nav.findall(".//a[@aria-current='page']")
+        assert len(selected) == 1
+        assert f"view={view}" in selected[0].get("href", "")
+
+
+def test_udr15_import_page_concentrates_folder_and_import_controls(
+    feed_client: TestClient,
+) -> None:
+    page = feed_client.get("/imports")
+    assert page.status_code == 200
+    tree = _FeedMarkup(page.text).root
+    assert tree.find(".//nav//a[@href='/imports']") is not None
+    assert tree.find(".//main//a[@href='/scheduler']") is not None
+    panel = tree.find(".//*[@id='import-inbox']")
+    assert panel is not None
+    assert (
+        panel.find(".//form[@action='/sources/import-directories/browse']") is not None
+    )
+    assert panel.find(".//form[@action='/sources/import-inbox']") is not None
+    assert panel.find(".//form[@action='/sources/import-inbox/cancel']") is not None
+    assert panel.find(".//*[@id='import-job-status']") is not None
+    assert "Импортировать новые экспорты" in "".join(panel.itertext())
+    assert "Проверить все папки" not in page.text
+    assert "приложение не скачивает сообщения из Telegram" in page.text
+
+
+def test_udr15_shared_export_guidance_replaces_source_card_repetition(
+    feed_client: TestClient, web_database: Path
+) -> None:
+    Repository(web_database).add_export_target("Saved reminder", "market_channel")
+    sources = _FeedMarkup(feed_client.get("/sources").text).root
+    assert sources.find(".//*[@id='export-targets']") is not None
+    assert sources.find(".//main//a[@href='/imports#import-inbox']") is not None
+    assert sources.find(".//*[@id='import-inbox']") is None
+    assert not any(
+        "Как вручную экспортировать" in "".join(summary.itertext())
+        for summary in sources.iter("summary")
+    )
+
+    imports = _FeedMarkup(feed_client.get("/imports").text).root
+    helps = [
+        details
+        for details in imports.iter("details")
+        if details.find("summary") is not None
+        and "Папки импорта: как это работает"
+        in "".join(details.find("summary").itertext())
+    ]
+    assert len(helps) == 1
+    assert "open" not in helps[0].attrib
+    help_text = "".join(helps[0].itertext())
+    assert all(word in help_text for word in ("Telegram Desktop", "JSON", "период"))
+    assert "медиа" in help_text
+
+
+def test_udr15_saved_import_history_is_collapsed_without_losing_counts(
+    feed_client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    Repository(web_database).save_inbox_import(
+        Source("9401", None, "Synthetic history", True, True),
+        [Post(1, "Synthetic content", "2026-12-01T12:00:00Z")],
+        "a" * 64,
+        skipped_messages=2,
+    )
+    page = feed_client.get("/imports")
+    assert page.status_code == 200
+    tree = _FeedMarkup(page.text).root
+    histories = [
+        details
+        for details in tree.iter("details")
+        if details.find("summary") is not None
+        and "Последние успешные импорты" in "".join(details.find("summary").itertext())
+    ]
+    assert len(histories) == 1
+    assert "open" not in histories[0].attrib
+    text = "".join(histories[0].itertext())
+    assert "Synthetic history" in text
+    assert "новые: 1" in text
+    assert "существующие: 0" in text
+    assert "пропущено: 2" in text
+
+
+def test_udr15_scheduler_links_to_the_single_folder_manager(
+    feed_client: TestClient,
+) -> None:
+    from unittest.mock import Mock
+
+    from telegram_knowledge_base.adapters.desktop.windows_schedule import ScheduleStatus
+
+    scheduler_adapter = Mock()
+    scheduler_adapter.status.return_value = ScheduleStatus("missing", None)
+    feed_client.app.state.task_scheduler = scheduler_adapter  # type: ignore[attr-defined]
+    scheduler = feed_client.get("/scheduler")
+    assert scheduler.status_code == 200
+    tree = _FeedMarkup(scheduler.text).root
+    assert tree.find(".//main//a[@href='/imports#import-directories']") is not None
+    assert tree.find(".//form[@action='/scheduler/import-directories/browse']") is None
+    assert tree.find(".//form[@action='/scheduler/settings']") is not None
+    assert tree.find(".//form[@action='/scheduler/run']") is not None
+    assert tree.find(".//*[@id='knowledge-job-status']") is not None
+
+
+def test_udr06_source_list_separates_pause_from_deletion_and_details(
+    feed_client: TestClient,
+) -> None:
+    tree = _FeedMarkup(feed_client.get("/sources").text).root
+    row = tree.find(".//*[@data-source-id='1001']")
+    assert row is not None
+    selected = row.find(".//input[@name='source_ids']")
+    assert selected is not None
+    assert selected.get("form") == "source-delete-form"
+    pause_form = row.find(".//form[@action='/sources/1001/enabled']")
+    assert pause_form is not None
+    assert pause_form.find(".//input[@name='csrf_token']") is not None
+    pause_button = pause_form.find(".//button[@name='enabled']")
+    assert pause_button is not None
+    assert "Приостановить импорт и обработку" in "".join(pause_button.itertext())
+    details = row.find(".//details")
+    assert details is not None
+    assert "open" not in details.attrib
+    assert "Telegram ID" in "".join(details.itertext())
+    assert "публикаций" in "".join(details.itertext())
+
+
+def test_udr06_source_list_exposes_filters_and_selected_counts(
+    feed_client: TestClient,
+) -> None:
+    tree = _FeedMarkup(feed_client.get("/sources").text).root
+    controls = tree.find(".//*[@id='source-list-controls']")
+    assert controls is not None
+    assert controls.find(".//input[@id='source-search']") is not None
+    status = controls.find(".//select[@id='source-state-filter']")
+    assert status is not None
+    assert {option.get("value") for option in status.findall("option")} == {
+        "all",
+        "enabled",
+        "paused",
+    }
+    assert controls.find(".//*[@id='source-selection-count']") is not None
+    assert controls.find(".//*[@id='source-list-status']") is not None
+    assert tree.find(".//form[@id='source-delete-form']") is not None
+    assert tree.find(".//script[@src='/static/sources-list.js']") is not None
+
+
+def test_udr06_paused_source_offers_resume_and_preserves_information(
+    feed_client: TestClient, web_database: Path
+) -> None:
+    Repository(web_database).set_enabled("1001", False)
+    tree = _FeedMarkup(feed_client.get("/sources").text).root
+    row = tree.find(".//*[@data-source-id='1001']")
+    assert row is not None
+    assert row.get("data-source-state") == "paused"
+    form = row.find(".//form[@action='/sources/1001/enabled']")
+    assert form is not None
+    button = form.find(".//button[@name='enabled']")
+    assert button is not None and button.get("value") == "on"
+    assert "Возобновить импорт и обработку" in "".join(button.itertext())
+    assert "Synthetic Tech" in "".join(row.itertext())
+
+
+def test_udr14_rules_are_visible_in_feed_and_not_a_navigation_item(
+    feed_client: TestClient, web_database: Path
+) -> None:
+    Repository(web_database).create_filter_rule("exclude", "synthetic phrase")
+    tree = _FeedMarkup(feed_client.get("/").text).root
+    assert tree.find(".//nav//a[@href='/filters']") is None
+    disclosure = tree.find(".//details[@id='feed-rules']")
+    assert disclosure is not None
+    assert "open" not in disclosure.attrib
+    assert disclosure.find(".//form[@action='/filters']") is not None
+    active = tree.find(".//*[@id='active-feed-rules']")
+    assert active is not None
+    assert active not in disclosure.iter()
+    assert "synthetic phrase" in "".join(active.itertext())
+    assert "Исключить" in "".join(active.itertext())
+
+
+def test_feed_filter_panel_contains_saved_filters_and_both_closed_help_sections(
+    feed_client: TestClient,
+) -> None:
+    page = feed_client.get("/")
+    assert page.status_code == 200
+    panel = _FeedMarkup(page.text).root.find(".//*[@aria-label='Фильтры публикаций']")
+    assert panel is not None
+    assert panel.find(".//form[@action='/feed/filters/apply']") is not None
+    for action in ("/feed/actions/undo", "/feed/actions/redo"):
+        assert panel.find(f".//form[@action='{action}']") is not None
+
+    closed = {
+        "".join(summary.itertext()).strip()
+        for details in panel.iter("details")
+        if "open" not in details.attrib
+        for summary in details.findall("summary")[:1]
+    }
+    assert {
+        "Сохранённые фильтры",
+        "Как работают фильтры, теги и история?",
+        "Как работают закладки и закрепления?",
+    } <= closed
+
+
+def test_feed_source_choices_keep_title_id_and_selection_without_repeated_prefix(
+    feed_client: TestClient,
+) -> None:
+    page = feed_client.get("/?sources=1001&excluded_sources=1002")
+    assert page.status_code == 200
+    form = _FeedMarkup(page.text).root.find(".//form[@id='feed-filters']")
+    assert form is not None
+    for field, selected in (("sources", "1001"), ("excluded_sources", "1002")):
+        select = form.find(f".//select[@name='{field}']")
+        assert select is not None and "multiple" in select.attrib
+        options = {o.attrib["value"]: o for o in select.iter("option")}
+        assert {k for k, o in options.items() if "selected" in o.attrib} == {selected}
+        for key, title in (("1001", "Synthetic Tech"), ("1002", "Synthetic Politics")):
+            label = "".join(options[key].itertext()).strip()
+            assert title in label and key in label
+            assert not label.startswith("Источник:")
+
+
+def test_feed_card_keeps_pin_actions_inside_closed_keyboard_disclosure(
+    feed_client: TestClient,
+) -> None:
+    pin_path = "/posts/1001/1/pin"
+    setup_pin = feed_client.post(
+        pin_path,
+        data={"present": "on", "csrf_token": csrf_token(feed_client.get("/").text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert setup_pin.status_code == 303
+    page = feed_client.get("/")
+    assert page.status_code == 200
+    cards = _FeedMarkup(page.text).root.findall(".//article")
+    states = set()
+    for card in cards:
+        forms = [f for f in card.iter("form") if f.get("action", "").endswith("/pin")]
+        assert len(forms) == 1
+        form = forms[0]
+        pinned = form.get("action") == pin_path
+        states.add(pinned)
+        assert form.get("method", "").lower() == "post"
+        token = form.find(".//input[@name='csrf_token']")
+        assert token is not None and bool(token.get("value"))
+        expiry = form.find(".//input[@name='expires_at'][@type='datetime-local']")
+        assert expiry is not None and "required" not in expiry.attrib
+        actions = {b.get("value") for b in form.findall(".//button[@name='present']")}
+        assert actions == ({"on", "off"} if pinned else {"on"})
+        assert any(
+            "open" not in details.attrib and form in details.iter("form")
+            for details in card.iter("details")
+            for summary in details.findall("summary")[:1]
+            if "".join(summary.itertext()).strip()
+        ), "Pin controls must be inside a named disclosure that is initially closed"
+    assert states == {False, True}
 
 
 def test_catalogue_exposes_search_facets_metadata_and_import_preview(

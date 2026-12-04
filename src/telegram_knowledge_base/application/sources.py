@@ -23,8 +23,16 @@ def preview_source_deletion(
     return store.preview_source_deletion(_selected_source_ids(source_ids))
 
 
-def delete_sources(store: SourceDeletionStore, source_ids: Sequence[str]) -> None:
-    store.delete_sources(_selected_source_ids(source_ids))
+def delete_sources(
+    store: SourceDeletionStore,
+    source_ids: Sequence[str],
+    *,
+    exclude_from_import: bool = True,
+) -> None:
+    store.delete_sources(
+        _selected_source_ids(source_ids),
+        exclude_from_import=exclude_from_import,
+    )
 
 
 def _username(address: str) -> str:

@@ -1,0 +1,33 @@
+{% if rule_error %}
+<p class="notice error" role="alert">{{ rule_error }}</p>
+{% endif %}
+<div class="feed-rules-editor">
+  <form method="post" action="/filters" class="feed-rule-create">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Тип
+      <select name="kind"><option value="include">Включить</option><option value="exclude">Исключить</option></select>
+    </label>
+    <label>Буквальная фраза<input name="phrase" required></label>
+    <button type="submit">Создать правило</button>
+  </form>
+  <div class="rule-list">
+    {% for rule in rules %}
+    <article class="feed-rule-row">
+      <strong>{{ 'Включить' if rule.kind == 'include' else 'Исключить' }}: {{ rule.phrase }}</strong>
+      <span class="muted">{{ 'Активно' if rule.enabled else 'Выключено' }}</span>
+      <form class="inline-form" method="post" action="/filters/{{ rule.id }}/toggle">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" name="enabled" value="{% if not rule.enabled %}on{% endif %}" aria-label="{{ 'Отключить' if rule.enabled else 'Включить' }} правило: {{ rule.phrase }}">
+          {% if rule.enabled %}Отключить{% else %}Включить{% endif %}
+        </button>
+      </form>
+      <form class="inline-form" method="post" action="/filters/{{ rule.id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="danger" type="submit" aria-label="Удалить правило: {{ rule.phrase }}">Удалить</button>
+      </form>
+    </article>
+    {% else %}
+    <p class="empty">Правил пока нет: показываются все посты.</p>
+    {% endfor %}
+  </div>
+</div>

@@ -33,6 +33,9 @@ class Store:
     def source_enabled(self, source_id: str) -> bool | None:
         return self.enabled
 
+    def is_import_excluded(self, telegram_id: str) -> bool:
+        return False
+
     def save_import(self, source: Source, posts: list[Post]) -> int:
         self.saved.append((source, posts))
         return len(posts) if self.new_posts is None else self.new_posts

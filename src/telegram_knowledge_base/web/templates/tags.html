@@ -71,11 +71,11 @@
   </div>
 </section>
 <nav class="tab-list" aria-label="Разделы работы с тегами">
-  <a class="button {% if view == 'all' %}{% else %}secondary{% endif %}" href="{{ tab_url('all') }}">Все теги</a>
-  <a class="button {% if view == 'mine' %}{% else %}secondary{% endif %}" href="{{ tab_url('mine') }}">Добавленные мной</a>
-  <a class="button {% if view == 'suggestions' %}{% else %}secondary{% endif %}" href="{{ tab_url('suggestions') }}">Предложения тегов</a>
-  <a class="button {% if view == 'rejected' %}{% else %}secondary{% endif %}" href="{{ tab_url('rejected') }}">Отклонённые</a>
-  <a class="button {% if view == 'assignments' %}{% else %}secondary{% endif %}" href="{{ tab_url('assignments') }}">Назначения постам</a>
+  <a class="button {% if view == 'all' %}{% else %}secondary{% endif %}" href="{{ tab_url('all') }}" {% if view == 'all' %}aria-current="page"{% endif %}>Все теги</a>
+  <a class="button {% if view == 'mine' %}{% else %}secondary{% endif %}" href="{{ tab_url('mine') }}" {% if view == 'mine' %}aria-current="page"{% endif %}>Добавленные мной</a>
+  <a class="button {% if view == 'suggestions' %}{% else %}secondary{% endif %}" href="{{ tab_url('suggestions') }}" {% if view == 'suggestions' %}aria-current="page"{% endif %}>Предложения тегов</a>
+  <a class="button {% if view == 'rejected' %}{% else %}secondary{% endif %}" href="{{ tab_url('rejected') }}" {% if view == 'rejected' %}aria-current="page"{% endif %}>Отклонённые</a>
+  <a class="button {% if view == 'assignments' %}{% else %}secondary{% endif %}" href="{{ tab_url('assignments') }}" {% if view == 'assignments' %}aria-current="page"{% endif %}>Назначения постам</a>
 </nav>
 
 {% if view == "all" %}

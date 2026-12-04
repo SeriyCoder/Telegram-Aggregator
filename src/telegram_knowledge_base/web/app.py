@@ -194,6 +194,7 @@ def _import_status_payload(state: ImportJobState | None) -> dict[str, int | str 
             "imported_files": 0,
             "duplicate_files": 0,
             "disabled_files": 0,
+            "excluded_files": 0,
             "error_files": 0,
             "remaining_files": 0,
         }
@@ -207,6 +208,7 @@ def _import_status_payload(state: ImportJobState | None) -> dict[str, int | str 
         "imported_files": state.imported_files,
         "duplicate_files": state.duplicate_files,
         "disabled_files": state.disabled_files,
+        "excluded_files": state.excluded_files,
         "error_files": state.error_files,
         "remaining_files": state.remaining_files,
     }
@@ -232,6 +234,8 @@ def _import_status_label(state: ImportJobState | None, has_candidates: bool) -> 
     if state.error_files:
         return "Импорт завершён с ошибками отдельных файлов."
     if state.imported_files == 0 and state.disabled_files == 0:
+        if state.excluded_files:
+            return f"Новых файлов для импорта нет; исключено: {state.excluded_files}."
         return "Новых файлов нет."
     return "Импорт завершён."
 
@@ -345,6 +349,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     imported_files=report.imported_files,
                     duplicate_files=report.duplicate_files,
                     disabled_files=report.disabled_files,
+                    excluded_files=report.excluded_files,
                     error_files=report.error_files,
                     remaining_files=report.remaining_count,
                 )
@@ -376,12 +381,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         *,
         deletion_preview: tuple[SourceDeletionSummary, ...] = (),
         deletion_error: str | None = None,
-        directory_error: str | None = None,
         export_target_error: str | None = None,
         status_code: int = 200,
     ) -> Response:
-        import_job = store.get_import_job_state()
-        has_candidates = inbox_has_candidates(store, current.inbox_dir)
         sources = store.list_sources()
         export_targets = store.list_export_targets()
         export_target_matches: dict[int, tuple[str, ...]] = {}
@@ -403,12 +405,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "sources.html",
             {
                 "sources": sources,
+                "import_exclusions": store.list_import_exclusions(),
                 "counts": store.count_posts_by_source(),
-                "inbox_dir": current.inbox_dir,
-                "import_directories": store.list_import_directories(),
                 "export_targets": export_targets,
                 "export_target_matches": export_target_matches,
                 "export_target_error": export_target_error,
+                "source_deletion_preview": deletion_preview,
+                "source_deletion_error": deletion_error,
+            },
+        )
+        response.status_code = status_code
+        return response
+
+    def imports_response(
+        request: Request,
+        store: Repository,
+        *,
+        directory_error: str | None = None,
+        status_code: int = 200,
+    ) -> Response:
+        import_job = store.get_import_job_state()
+        has_candidates = inbox_has_candidates(store, current.inbox_dir)
+        response = content_response(
+            request,
+            templates,
+            "imports.html",
+            {
+                "inbox_dir": current.inbox_dir,
+                "import_directories": store.list_import_directories(),
                 "import_directory_error": directory_error,
                 "inbox_imports": store.list_export_imports(),
                 "import_job": import_job,
@@ -420,8 +444,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "import_notice": (
                     "busy" if request.query_params.get("import") == "busy" else None
                 ),
-                "source_deletion_preview": deletion_preview,
-                "source_deletion_error": deletion_error,
             },
         )
         response.status_code = status_code
@@ -433,6 +455,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         query: PostQuery | None = None,
         *,
         notice: str | None = None,
+        rule_error: str | None = None,
+        rules_open: bool = False,
         status_code: int = 200,
     ) -> Response:
         selected = query if query is not None else store.get_last_feed_filter()
@@ -470,12 +494,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "filters": _feed_filter_values(selected),
                 "feed_query_string": _feed_query_string(selected),
                 "saved_filters": store.list_saved_feed_filters(),
+                "rules": store.list_filter_rules(),
+                "rule_error": rule_error,
+                "rules_open": rules_open or request.query_params.get("rules") == "open",
                 "history": feed_history_state(store),
                 "filter_notice": notice,
                 "unavailable_filter": unavailable,
-                "scheduler_attention": _scheduler_attention(
-                    store, datetime.now().astimezone()
-                ),
             },
         )
         response.status_code = status_code
@@ -558,12 +582,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     else "Пока не запланирован"
                 ),
                 "has_exports": inbox_has_candidates(store, current.inbox_dir),
-                "import_directories": store.list_import_directories(),
-                "import_directory_names": [
-                    Path(item.path).name for item in store.list_import_directories()
-                ],
                 "scheduler_error": error,
-                "scheduler_attention": attention,
             },
         )
         response.status_code = status_code
@@ -698,7 +717,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         store: Repository = Depends(authenticated),
     ) -> Response:
-        if request.query_params:
+        if set(request.query_params.keys()) - {"rules"}:
             values = _multi_value_mapping(request.query_params.multi_items())
             values = _expand_taxonomy_filters(values, store.list_tag_taxonomy())
             query = parse_post_query(values)
@@ -2087,16 +2106,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/filters")
     def filter_create(
         request: Request,
-        kind: str = Form(),
-        phrase: str = Form(),
+        kind: str = Form(""),
+        phrase: str = Form(""),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
-        if kind not in {"include", "exclude"}:
-            raise ValueError("The filter type is invalid.")
-        create_filter_rule(store, kind, phrase)  # type: ignore[arg-type]
-        return RedirectResponse("/filters", status_code=303)
+        if kind == "include":
+            rule_kind: Literal["include", "exclude"] = "include"
+        elif kind == "exclude":
+            rule_kind = "exclude"
+        else:
+            return feed_response(
+                request,
+                store,
+                rule_error="Выберите тип правила и укажите непустую фразу.",
+                rules_open=True,
+                status_code=400,
+            )
+        try:
+            create_filter_rule(store, rule_kind, phrase)
+        except ValueError:
+            return feed_response(
+                request,
+                store,
+                rule_error="Выберите тип правила и укажите непустую фразу.",
+                rules_open=True,
+                status_code=400,
+            )
+        return RedirectResponse("/?rules=open#feed-rules", status_code=303)
 
     @app.post("/filters/{rule_id}/toggle")
     def filter_toggle(
@@ -2107,8 +2145,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
-        set_filter_rule_enabled(store, rule_id, enabled == "on")
-        return RedirectResponse("/filters", status_code=303)
+        try:
+            set_filter_rule_enabled(store, rule_id, enabled == "on")
+        except ValueError:
+            return feed_response(
+                request,
+                store,
+                rule_error="Правило не найдено.",
+                rules_open=True,
+                status_code=404,
+            )
+        return RedirectResponse("/?rules=open#feed-rules", status_code=303)
 
     @app.post("/filters/{rule_id}/delete")
     def filter_remove(
@@ -2118,14 +2165,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
-        delete_filter_rule(store, rule_id)
-        return RedirectResponse("/filters", status_code=303)
+        try:
+            delete_filter_rule(store, rule_id)
+        except ValueError:
+            return feed_response(
+                request,
+                store,
+                rule_error="Правило не найдено.",
+                rules_open=True,
+                status_code=404,
+            )
+        return RedirectResponse("/?rules=open#feed-rules", status_code=303)
 
     @app.get("/sources", response_class=HTMLResponse)
     def sources_get(
         request: Request, store: Repository = Depends(authenticated)
     ) -> Response:
         return sources_response(request, store)
+
+    @app.get("/imports", response_class=HTMLResponse)
+    def imports_get(
+        request: Request, store: Repository = Depends(authenticated)
+    ) -> Response:
+        return imports_response(request, store)
 
     @app.get("/scheduler", response_class=HTMLResponse)
     def scheduler_get(
@@ -2342,48 +2404,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
-        secure_form(request, csrf_token)
-        try:
-            selected_path = app.state.folder_picker()
-        except FolderDialogBusy:
-            return scheduler_response(
-                request,
-                store,
-                error="Окно выбора папки уже открыто.",
-                status_code=409,
-            )
-        except FolderDialogUnavailable:
-            return scheduler_response(
-                request,
-                store,
-                error="Не удалось открыть окно выбора папки.",
-                status_code=503,
-            )
-        if not selected_path:
-            return RedirectResponse("/scheduler", status_code=303)
-        try:
-            directory = validate_import_directory(str(selected_path))
-            with AccountLock(current.data_dir / "inbox-import.lock"):
-                store.add_import_directory(
-                    str(directory), import_directory_key(directory)
-                )
-        except ImportPathError as error:
-            message = _IMPORT_PATH_ERRORS.get(
-                error.category, "Эту папку нельзя добавить."
-            )
-            return scheduler_response(request, store, error=message, status_code=400)
-        except AccountInUse:
-            return scheduler_response(
-                request,
-                store,
-                error="Обработка выполняется. Повторите позже.",
-                status_code=409,
-            )
-        except ValueError:
-            return scheduler_response(
-                request, store, error="Эта папка уже добавлена.", status_code=400
-            )
-        return RedirectResponse("/scheduler", status_code=303)
+        return import_directory_browse(request, csrf_token, store)
 
     @app.get("/sources/import-status")
     def sources_import_status(
@@ -2406,7 +2427,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             lock.__enter__()
         except AccountInUse:
             return RedirectResponse(
-                "/sources?import=busy#import-inbox", status_code=303
+                "/imports?import=busy#import-inbox", status_code=303
             )
 
         job_id = uuid4().hex
@@ -2450,7 +2471,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     app.state.import_job_id = None
                     app.state.import_cancel_event = None
                 lock.__exit__(None, None, None)
-        return RedirectResponse("/sources#import-inbox", status_code=303)
+        return RedirectResponse("/imports#import-inbox", status_code=303)
 
     @app.post("/sources/import-inbox/cancel")
     def sources_cancel_import(
@@ -2465,7 +2486,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 cancel_event = app.state.import_cancel_event
                 if cancel_event is not None:
                     cancel_event.set()
-        return RedirectResponse("/sources#import-inbox", status_code=303)
+        return RedirectResponse("/imports#import-inbox", status_code=303)
 
     def add_import_directory_response(
         request: Request, store: Repository, raw_path: str
@@ -2476,7 +2497,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             message = _IMPORT_PATH_ERRORS.get(
                 error.category, "Эту папку нельзя добавить."
             )
-            return sources_response(
+            return imports_response(
                 request, store, directory_error=message, status_code=400
             )
         try:
@@ -2485,20 +2506,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     str(directory), import_directory_key(directory)
                 )
         except AccountInUse:
-            return sources_response(
+            return imports_response(
                 request,
                 store,
                 directory_error="Импорт выполняется. Повторите позже.",
                 status_code=409,
             )
         except ValueError:
-            return sources_response(
+            return imports_response(
                 request,
                 store,
                 directory_error="Эта папка уже добавлена.",
                 status_code=400,
             )
-        return RedirectResponse("/sources#import-directories", status_code=303)
+        return RedirectResponse("/imports#import-directories", status_code=303)
 
     @app.post("/sources/import-directories")
     def import_directory_add(
@@ -2520,21 +2541,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             selected = app.state.folder_picker()
         except FolderDialogBusy:
-            return sources_response(
+            return imports_response(
                 request,
                 store,
                 directory_error="Окно выбора папки уже открыто.",
                 status_code=409,
             )
         except FolderDialogUnavailable:
-            return sources_response(
+            return imports_response(
                 request,
                 store,
                 directory_error="Не удалось открыть окно выбора папки.",
                 status_code=503,
             )
         if not selected:
-            return RedirectResponse("/sources#import-directories", status_code=303)
+            return RedirectResponse("/imports#import-directories", status_code=303)
         return add_import_directory_response(request, store, str(selected))
 
     @app.post("/sources/import-directories/{directory_id}/delete")
@@ -2549,20 +2570,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with AccountLock(current.data_dir / "inbox-import.lock"):
                 store.remove_import_directory(directory_id)
         except AccountInUse:
-            return sources_response(
+            return imports_response(
                 request,
                 store,
                 directory_error="Импорт выполняется. Повторите позже.",
                 status_code=409,
             )
         except ValueError:
-            return sources_response(
+            return imports_response(
                 request,
                 store,
                 directory_error="Папка не найдена.",
                 status_code=404,
             )
-        return RedirectResponse("/sources#import-directories", status_code=303)
+        return RedirectResponse("/imports#import-directories", status_code=303)
 
     @app.post("/sources/export-targets")
     def export_target_add(
@@ -2624,6 +2645,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         source_ids: list[str] | None = Form(None),
         confirm: str | None = Form(None),
+        allow_reimport: str | None = Form(None),
         csrf_token: str | None = Form(None),
         store: Repository = Depends(authenticated),
     ) -> Response:
@@ -2638,7 +2660,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             with AccountLock(current.data_dir / "inbox-import.lock"):
                 summaries = preview_source_deletion(store, source_ids or [])
-                delete_sources(store, [summary.source_id for summary in summaries])
+                delete_sources(
+                    store,
+                    [summary.source_id for summary in summaries],
+                    exclude_from_import=allow_reimport != "on",
+                )
         except AccountInUse:
             return sources_response(
                 request,
@@ -2653,6 +2679,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return sources_response(
                 request, store, deletion_error=str(error), status_code=400
             )
+        return RedirectResponse("/sources", status_code=303)
+
+    @app.post("/sources/import-exclusions/{telegram_id}/remove")
+    def import_exclusion_remove(
+        telegram_id: str,
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        store.remove_import_exclusion(telegram_id)
         return RedirectResponse("/sources", status_code=303)
 
     @app.post("/sources/{source_id}/enabled")
@@ -2677,10 +2714,31 @@ def content_response(
     context: dict[str, object],
 ) -> Response:
     csrf = ensure_csrf_cookie(request)
+    section = {
+        "feed.html": "/",
+        "filters.html": "/",
+        "collections.html": "/collections",
+        "collection_detail.html": "/collections",
+        "tags.html": "/tags",
+        "tag_evidence.html": "/tags",
+        "sources.html": "/sources",
+        "imports.html": "/imports",
+        "scheduler.html": "/scheduler",
+    }[template]
+    store = cast(Repository, request.app.state.repository)
     response = templates.TemplateResponse(
         request,
         template,
-        {"request": request, "csrf_token": csrf, "authenticated": True, **context},
+        {
+            "request": request,
+            "csrf_token": csrf,
+            "authenticated": True,
+            "current_section": section,
+            "scheduler_attention": _scheduler_attention(
+                store, datetime.now().astimezone()
+            ),
+            **context,
+        },
     )
     response.set_cookie(_CSRF_COOKIE, csrf, httponly=True, samesite="strict")
     return response

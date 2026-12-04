@@ -172,7 +172,7 @@ def test_feed_accepts_browser_datetime_local_range(client: TestClient) -> None:
     assert response.status_code == 200
 
 
-def test_sources_page_shows_fixed_inbox_and_import_action(
+def test_import_page_shows_fixed_inbox_and_import_action(
     client: TestClient, web_database: Path
 ) -> None:
     from telegram_knowledge_base.config.settings import load_settings
@@ -189,11 +189,12 @@ def test_sources_page_shows_fixed_inbox_and_import_action(
         follow_redirects=True,
     )
 
-    page = client.get("/sources")
+    page = client.get("/imports")
 
     assert page.status_code == 200
     assert str(load_settings().data_dir / "inbox") in page.text
-    assert "Проверить все папки" in page.text
+    assert "Импортировать новые экспорты" in page.text
+    assert "исключено: {excluded}" in page.text
     assert "Новых файлов нет" in page.text
 
 
@@ -226,8 +227,62 @@ def test_authenticated_import_inbox_action_redirects_without_post_text(
     )
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/sources#import-inbox"
+    assert response.headers["location"] == "/imports#import-inbox"
     assert "Plain synthetic post" not in response.text
+
+
+def test_import_button_skips_persistently_excluded_channel_and_saves_progress(
+    client: TestClient, web_database: Path
+) -> None:
+    import json
+    import time
+
+    from telegram_knowledge_base.config.settings import load_settings
+    from telegram_knowledge_base.domain.models import Source
+
+    token = _setup_session(client)
+    repository = Repository(web_database)
+    excluded_id = "9876543210123"
+    initial_document = (
+        Path(__file__).resolve().parents[2]
+        / "fixtures"
+        / "exports"
+        / "public_channel.json"
+    )
+    document = json.loads(initial_document.read_text(encoding="utf-8"))
+    document["id"] = int(excluded_id)
+    repository.save_import(
+        Source(excluded_id, None, "Synthetic Channel", True, True), []
+    )
+    repository.delete_sources([excluded_id])
+    sources_after_deletion = {
+        source.telegram_id for source in repository.list_sources()
+    }
+    posts_after_deletion = repository.count_posts()
+    inbox_export = load_settings().inbox_dir / "result.json"
+    inbox_export.parent.mkdir(parents=True, exist_ok=True)
+    inbox_export.write_text(json.dumps(document), encoding="utf-8")
+
+    response = client.post(
+        "/sources/import-inbox",
+        data={"csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    for _ in range(100):
+        state = repository.get_import_job_state()
+        if state is not None and state.status not in {"queued", "running"}:
+            break
+        time.sleep(0.01)
+    assert state is not None
+    assert state.status == "completed"
+    assert state.imported_files == 0
+    assert state.excluded_files == 1
+    assert {
+        source.telegram_id for source in repository.list_sources()
+    } == sources_after_deletion
+    assert repository.count_posts() == posts_after_deletion
 
 
 def test_import_start_returns_without_waiting_or_starting_a_second_worker(
@@ -319,6 +374,7 @@ def test_import_status_exposes_only_aggregate_data(
             total_files=2,
             completed_files=1,
             imported_files=1,
+            excluded_files=1,
             remaining_files=1,
         )
     )
@@ -337,8 +393,11 @@ def test_import_status_exposes_only_aggregate_data(
 
     assert response.status_code == 200
     assert response.json()["status"] == "running"
+    assert response.json()["excluded_files"] == 1
     assert "private-export-path" not in response.text
     assert "synthetic-private-export-text" not in response.text
+    imports_page = client.get("/imports")
+    assert 'aria-valuetext="250 / 1000 байт проверено (25%)."' in imports_page.text
 
 
 def test_import_worker_failure_hides_private_exception_details(
@@ -527,6 +586,79 @@ def test_confirmed_source_deletion_removes_only_selected_source(
     assert {source.telegram_id for source in repository.list_sources()} == before - set(
         selected_sources
     )
+    assert {item.telegram_id for item in repository.list_import_exclusions()} == set(
+        selected_sources
+    )
+    exclusions_page = client.get("/sources")
+    assert "Исключены из импорта" in exclusions_page.text
+    assert "1001" in exclusions_page.text
+    assert "1002" in exclusions_page.text
+
+
+def test_source_deletion_can_explicitly_allow_reimport(
+    client: TestClient, web_database: Path
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    page = client.get("/sources")
+    preview = client.post(
+        "/sources/delete-preview",
+        data={"source_ids": ["1001"], "csrf_token": csrf_token(page.text)},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert preview.status_code == 200
+    control = re.search(
+        r'<input(?=[^>]*\btype="checkbox")(?=[^>]*\bname="allow_reimport")[^>]*>',
+        preview.text,
+    )
+    assert control is not None
+    assert " checked" not in control.group(0)
+
+    response = client.post(
+        "/sources/delete",
+        data={
+            "source_ids": ["1001"],
+            "confirm": "on",
+            "allow_reimport": "on",
+            "csrf_token": csrf_token(preview.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    repository = Repository(web_database)
+    assert repository.list_import_exclusions() == []
+    assert "1001" not in {source.telegram_id for source in repository.list_sources()}
+
+
+def test_removing_import_exclusion_does_not_restore_data_or_start_import(
+    client: TestClient, web_database: Path
+) -> None:
+    token = _setup_session(client)
+    repository = Repository(web_database)
+    repository.delete_sources(["1001"])
+    posts_after_deletion = repository.count_posts()
+    page = client.get("/sources")
+    assert "1001" in page.text
+
+    response = client.post(
+        "/sources/import-exclusions/1001/remove",
+        data={"csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    assert repository.list_import_exclusions() == []
+    assert repository.count_posts() == posts_after_deletion
+    assert "1001" not in {source.telegram_id for source in repository.list_sources()}
 
 
 def test_source_deletion_requires_explicit_server_confirmation(
@@ -557,6 +689,7 @@ def test_source_deletion_requires_explicit_server_confirmation(
     assert response.status_code == 400
     assert "Подтвердите необратимое удаление" in response.text
     assert {source.telegram_id for source in repository.list_sources()} == before
+    assert repository.list_import_exclusions() == []
 
 
 def test_bookmark_toggle_changes_the_bookmarked_feed(client: TestClient) -> None:
@@ -1666,13 +1799,14 @@ def test_sources_page_separates_import_folders_and_imported_sources(
     _setup_session(client)
 
     page = client.get("/sources")
+    imports = client.get("/imports")
 
-    assert "Папки импорта" in page.text
+    assert "Папки импорта" in imports.text
     assert "Импортированные источники" in page.text
-    assert 'action="/sources/import-directories"' in page.text
-    assert 'name="path"' in page.text
+    assert 'action="/sources/import-directories"' in imports.text
+    assert 'name="path"' in imports.text
     assert "Предварительный просмотр удаления" in page.text
-    assert re.search(r"<details(?![^>]*\bopen\b)[^>]*>\s*<summary>Папки", page.text)
+    assert re.search(r"<details(?![^>]*\bopen\b)[^>]*>\s*<summary>Папки", imports.text)
 
 
 def test_export_target_submission_is_local_escaped_and_not_an_import(
@@ -1769,9 +1903,9 @@ def test_added_import_folder_persists_and_imports_nested_exports(
     )
 
     assert added.status_code == 303
-    assert added.headers["location"] == "/sources#import-directories"
+    assert added.headers["location"] == "/imports#import-directories"
     assert repository.count_posts() == posts_before
-    page = client.get("/sources")
+    page = client.get("/imports")
     assert str(folder) in page.text
 
     imported = client.post(
@@ -1797,6 +1931,177 @@ def test_added_import_folder_persists_and_imports_nested_exports(
     assert status.json()["status"] == "completed"
     assert repository.count_posts() == posts_before + 2
     assert "Plain synthetic post" not in client.get("/sources").text
+
+
+def test_udr15_folder_errors_and_actions_return_to_import_controls(
+    client: TestClient, tmp_path: Path
+) -> None:
+    token = _setup_session(client)
+    folder = tmp_path / "synthetic-exports"
+    folder.mkdir()
+    missing = tmp_path / "private-missing-folder"
+    error = client.post(
+        "/sources/import-directories",
+        data={"path": str(missing), "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert error.status_code == 400
+    assert "private-missing-folder" not in error.text
+    assert 'id="import-inbox"' in error.text
+    assert 'role="alert"' in error.text
+    assert "Импортировать новые экспорты" in error.text
+
+    response = client.post(
+        "/sources/import-directories",
+        data={"path": str(folder), "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/imports#import-directories"
+    page = client.get("/imports")
+    assert page.status_code == 200
+    assert str(folder.resolve()) in page.text
+
+
+@pytest.mark.parametrize(
+    "action", ["/sources/import-inbox", "/sources/import-inbox/cancel"]
+)
+def test_udr15_import_actions_return_to_progress(
+    client: TestClient, action: str
+) -> None:
+    token = _setup_session(client)
+    response = client.post(
+        action,
+        data={"csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/imports#import-inbox"
+
+
+def test_udr06_pause_and_resume_preserve_stored_posts(
+    client: TestClient, web_database: Path
+) -> None:
+    token = _setup_session(client)
+    repository = Repository(web_database)
+    original = repository.list_posts("1001")
+    paused = client.post(
+        "/sources/1001/enabled",
+        data={"csrf_token": token, "enabled": ""},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert paused.status_code == 303
+    assert repository.source_enabled("1001") is False
+    assert repository.list_posts("1001") == original
+    resumed = client.post(
+        "/sources/1001/enabled",
+        data={"csrf_token": token, "enabled": "on"},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert resumed.status_code == 303
+    assert repository.source_enabled("1001") is True
+    assert repository.list_posts("1001") == original
+
+
+def test_udr14_rule_crud_preserves_feed_filter_and_snapshot_semantics(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.application.importing import import_channel_export
+    from telegram_knowledge_base.domain.models import (
+        ChannelExport,
+        Post,
+        PostQuery,
+        Source,
+    )
+
+    repository = Repository(web_database)
+    source = Source("9402", None, "Rule fixture", True, True)
+    posts = [
+        Post(1, "needle alpha", "2026-01-01T00:00:00Z"),
+        Post(2, "needle blocked", "2026-01-02T00:00:00Z"),
+        Post(3, "other", "2026-01-03T00:00:00Z"),
+    ]
+    import_channel_export(repository, ChannelExport(source, posts, 0))
+    collection = repository.create_collection(
+        "Rule snapshot", criteria=PostQuery(source_ids=("9402",))
+    )
+    repository.refresh_collection(collection.id)
+    token = _setup_session(client)
+    headers = {"Origin": "http://127.0.0.1:8765"}
+    client.post(
+        "/feed/filters/apply",
+        data={"q": "needle", "sources": ["9402"], "csrf_token": token},
+        headers=headers,
+    )
+    created = client.post(
+        "/filters",
+        data={"kind": "exclude", "phrase": "blocked", "csrf_token": token},
+        headers=headers,
+    )
+    assert created.status_code == 303
+    assert created.headers["location"] == "/?rules=open#feed-rules"
+    page = client.get(created.headers["location"])
+    assert 'name="q" value="needle"' in page.text
+    assert re.search(r'<option value="9402"\s+selected', page.text)
+    assert "needle alpha" in page.text
+    assert "needle blocked" not in page.text
+    assert {
+        item.post.message_id
+        for item in repository.query_collection(collection.id).items
+    } == {1, 2, 3}
+
+    report = import_channel_export(
+        repository,
+        ChannelExport(
+            source, [Post(4, "needle blocked new", "2026-01-04T00:00:00Z")], 0
+        ),
+    )
+    assert report.new_posts == 1
+    assert {post.message_id for post in repository.list_posts("9402")} == {1, 2, 3, 4}
+    repository.refresh_collection(collection.id)
+    assert {
+        item.post.message_id
+        for item in repository.query_collection(collection.id).items
+    } == {1, 3}
+
+    rule = repository.list_filter_rules()[0]
+    disabled = client.post(
+        f"/filters/{rule.id}/toggle",
+        data={"csrf_token": token, "enabled": ""},
+        headers=headers,
+    )
+    assert disabled.headers["location"] == "/?rules=open#feed-rules"
+    assert "needle blocked" in client.get(disabled.headers["location"]).text
+    enabled = client.post(
+        f"/filters/{rule.id}/toggle",
+        data={"csrf_token": token, "enabled": "on"},
+        headers=headers,
+    )
+    assert enabled.headers["location"] == "/?rules=open#feed-rules"
+    assert "needle blocked" not in client.get(enabled.headers["location"]).text
+    removed = client.post(
+        f"/filters/{rule.id}/delete", data={"csrf_token": token}, headers=headers
+    )
+    assert removed.headers["location"] == "/?rules=open#feed-rules"
+    assert repository.list_filter_rules() == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "phrase"), [("invalid", "private-phrase"), ("include", " ")]
+)
+def test_udr14_invalid_rule_shows_safe_error_without_mutation(
+    client: TestClient, web_database: Path, kind: str, phrase: str
+) -> None:
+    token = _setup_session(client)
+    response = client.post(
+        "/filters",
+        data={"kind": kind, "phrase": phrase, "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert response.status_code == 400
+    assert 'role="alert"' in response.text
+    assert "private-phrase" not in response.text
+    assert Repository(web_database).list_filter_rules() == []
 
 
 def test_removing_import_folder_keeps_imported_sources_and_files(
@@ -1863,12 +2168,12 @@ def _post_browse(client: TestClient, token: str) -> Any:
     )
 
 
-def test_sources_page_picker_is_default_and_manual_path_is_secondary(
+def test_import_page_picker_is_default_and_manual_path_is_secondary(
     client: TestClient,
 ) -> None:
     _setup_session(client)
 
-    page = client.get("/sources")
+    page = client.get("/imports")
 
     picker = re.search(
         r'<form method="post" action="/sources/import-directories/browse"[^>]*>'
@@ -1898,7 +2203,7 @@ def test_picked_folder_is_added_in_one_step(
     response = _post_browse(client, token)
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/sources#import-directories"
+    assert response.headers["location"] == "/imports#import-directories"
     saved = Repository(web_database).list_import_directories()
     assert [item.path for item in saved] == [str(folder.resolve())]
 
@@ -1932,7 +2237,7 @@ def test_cancelled_browse_changes_nothing(
     response = _post_browse(client, token)
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/sources#import-directories"
+    assert response.headers["location"] == "/imports#import-directories"
     assert Repository(web_database).list_import_directories() == []
 
 
@@ -2714,7 +3019,42 @@ def test_idle_scheduler_offers_manual_check_without_starting_on_get(
     assert Repository(web_database).get_knowledge_job_state() is None
 
 
-def test_scheduler_folder_picker_adds_folder_and_returns_to_scheduler(
+def test_udr13_scheduler_check_status_is_consistent_across_protected_pages(
+    client: TestClient, web_database: Path
+) -> None:
+    from datetime import UTC, datetime
+
+    _scheduler_client(client)
+    paths = (
+        "/",
+        "/filters",
+        "/collections",
+        "/tags",
+        "/sources",
+        "/imports",
+        "/scheduler",
+    )
+    repository = Repository(web_database)
+    for expected in ("Требуется проверка", "Проверка актуальна"):
+        for path in paths:
+            response = client.get(path)
+            assert response.status_code == 200
+            match = re.search(
+                r'<a\b[^>]*id="scheduler-check-status"[^>]*>(.*?)</a>',
+                response.text,
+                re.DOTALL,
+            )
+            assert match is not None, path
+            assert expected in match.group(1)
+        repository.save_scheduler_check(
+            datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            [],
+            full=True,
+            new_posts=0,
+        )
+
+
+def test_legacy_scheduler_folder_picker_adds_folder_and_returns_to_imports(
     client: TestClient, web_database: Path, tmp_path: Path
 ) -> None:
     token, _ = _scheduler_client(client)
@@ -2729,7 +3069,7 @@ def test_scheduler_folder_picker_adds_folder_and_returns_to_scheduler(
     )
 
     assert response.status_code == 303
-    assert response.headers["location"].startswith("/scheduler")
+    assert response.headers["location"] == "/imports#import-directories"
     saved = Repository(web_database).list_import_directories()
     assert [item.path for item in saved] == [str(folder.resolve())]
 

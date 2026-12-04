@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import Literal, cast
 
 from telegram_knowledge_base.adapters.storage.lock import AccountLock
-from telegram_knowledge_base.application.ports import HashtagProcessingFailure
+from telegram_knowledge_base.application.ports import (
+    HashtagProcessingFailure,
+    ImportSourceExcludedError,
+)
 from telegram_knowledge_base.domain.filtering import (
     decode_cursor,
     encode_cursor,
@@ -26,6 +29,7 @@ from telegram_knowledge_base.domain.models import (
     FeedHistoryState,
     FilterRule,
     ImportDirectory,
+    ImportExclusion,
     ImportJobErrorCategory,
     ImportJobState,
     ImportJobStatus,
@@ -212,7 +216,12 @@ class Repository:
             for source_id in selected_ids
         )
 
-    def delete_sources(self, source_ids: Sequence[str]) -> None:
+    def delete_sources(
+        self,
+        source_ids: Sequence[str],
+        *,
+        exclude_from_import: bool = True,
+    ) -> None:
         selected_ids = _normalize_source_selection(source_ids)
         placeholders = ", ".join("?" for _ in selected_ids)
         with self._connection() as connection, connection:
@@ -223,10 +232,45 @@ class Repository:
             ).fetchall()
             if len(rows) != len(selected_ids):
                 raise ValueError("Один или несколько выбранных источников не найдены.")
+            if exclude_from_import:
+                titles = connection.execute(
+                    "SELECT telegram_id, title FROM sources "
+                    f"WHERE telegram_id IN ({placeholders})",
+                    selected_ids,
+                ).fetchall()
+                connection.executemany(
+                    "INSERT INTO import_exclusions (telegram_id, title) "
+                    "VALUES (?, ?) ON CONFLICT (telegram_id) DO UPDATE SET "
+                    "title = excluded.title",
+                    ((str(row[0]), str(row[1] or "")) for row in titles),
+                )
             connection.executemany(
                 "DELETE FROM sources WHERE telegram_id = ?",
                 ((source_id,) for source_id in selected_ids),
             )
+
+    def list_import_exclusions(self) -> list[ImportExclusion]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT telegram_id, title FROM import_exclusions "
+                "ORDER BY title COLLATE NOCASE, telegram_id"
+            ).fetchall()
+        return [ImportExclusion(str(row[0]), str(row[1])) for row in rows]
+
+    def remove_import_exclusion(self, telegram_id: str) -> None:
+        with self._connection() as connection, connection:
+            connection.execute(
+                "DELETE FROM import_exclusions WHERE telegram_id = ?",
+                (telegram_id,),
+            )
+
+    def is_import_excluded(self, telegram_id: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM import_exclusions WHERE telegram_id = ?",
+                (telegram_id,),
+            ).fetchone()
+        return row is not None
 
     def is_enabled(self, source_id: str) -> bool:
         with self._connection() as connection:
@@ -244,6 +288,13 @@ class Repository:
 
     def save_import(self, source: Source, posts: list[Post]) -> int:
         with self._connection() as connection, connection:
+            if connection.execute(
+                "SELECT 1 FROM import_exclusions WHERE telegram_id = ?",
+                (source.telegram_id,),
+            ).fetchone():
+                raise ImportSourceExcludedError(
+                    "The selected source is excluded from import."
+                )
             connection.execute(
                 "INSERT INTO sources (telegram_id, username, title) "
                 "VALUES (?, ?, ?) "
@@ -305,6 +356,13 @@ class Repository:
             raise ValueError("Invalid skipped-message count.")
 
         with self._connection() as connection, connection:
+            if connection.execute(
+                "SELECT 1 FROM import_exclusions WHERE telegram_id = ?",
+                (source.telegram_id,),
+            ).fetchone():
+                raise ImportSourceExcludedError(
+                    "The selected source is excluded from import."
+                )
             previous = connection.execute(
                 "SELECT 1 FROM export_imports WHERE content_sha256 = ?",
                 (content_sha256,),
@@ -393,8 +451,8 @@ class Repository:
             row = connection.execute(
                 "SELECT job_id, status, started_at, updated_at, error_category, "
                 "total_bytes, completed_bytes, total_files, completed_files, "
-                "imported_files, duplicate_files, disabled_files, error_files, "
-                "remaining_files FROM import_job_state WHERE id = 1"
+                "imported_files, duplicate_files, disabled_files, excluded_files, "
+                "error_files, remaining_files FROM import_job_state WHERE id = 1"
             ).fetchone()
         return _import_job_state_from_row(row)
 
@@ -404,8 +462,9 @@ class Repository:
                 "INSERT INTO import_job_state "
                 "(id, job_id, status, started_at, updated_at, error_category, "
                 "total_bytes, completed_bytes, total_files, completed_files, "
-                "imported_files, duplicate_files, disabled_files, error_files, "
-                "remaining_files) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "imported_files, duplicate_files, disabled_files, excluded_files, "
+                "error_files, remaining_files) "
+                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (id) DO UPDATE SET "
                 "job_id = excluded.job_id, status = excluded.status, "
                 "started_at = excluded.started_at, updated_at = excluded.updated_at, "
@@ -417,6 +476,7 @@ class Repository:
                 "imported_files = excluded.imported_files, "
                 "duplicate_files = excluded.duplicate_files, "
                 "disabled_files = excluded.disabled_files, "
+                "excluded_files = excluded.excluded_files, "
                 "error_files = excluded.error_files, "
                 "remaining_files = excluded.remaining_files",
                 (
@@ -432,6 +492,7 @@ class Repository:
                     state.imported_files,
                     state.duplicate_files,
                     state.disabled_files,
+                    state.excluded_files,
                     state.error_files,
                     state.remaining_files,
                 ),
@@ -445,7 +506,7 @@ class Repository:
                 "UPDATE import_job_state SET updated_at = ?, total_bytes = ?, "
                 "completed_bytes = ?, total_files = ?, completed_files = ?, "
                 "imported_files = ?, duplicate_files = ?, disabled_files = ?, "
-                "error_files = ?, remaining_files = ? "
+                "excluded_files = ?, error_files = ?, remaining_files = ? "
                 "WHERE id = 1 AND job_id = ? AND status IN "
                 "('queued', 'running', 'cancel_requested')",
                 (
@@ -457,6 +518,7 @@ class Repository:
                     progress.imported_files,
                     progress.duplicate_files,
                     progress.disabled_files,
+                    progress.excluded_files,
                     progress.error_files,
                     progress.remaining_files,
                     job_id,
@@ -465,8 +527,9 @@ class Repository:
             row = connection.execute(
                 "SELECT job_id, status, started_at, updated_at, error_category, "
                 "total_bytes, completed_bytes, total_files, completed_files, "
-                "imported_files, duplicate_files, disabled_files, error_files, "
-                "remaining_files FROM import_job_state WHERE id = 1 AND job_id = ?",
+                "imported_files, duplicate_files, disabled_files, excluded_files, "
+                "error_files, remaining_files FROM import_job_state "
+                "WHERE id = 1 AND job_id = ?",
                 (job_id,),
             ).fetchone()
         return _import_job_state_from_row(row)
@@ -4356,8 +4419,9 @@ def _import_job_state_from_row(row: tuple[object, ...] | None) -> ImportJobState
         imported_files=cast(int, row[9]),
         duplicate_files=cast(int, row[10]),
         disabled_files=cast(int, row[11]),
-        error_files=cast(int, row[12]),
-        remaining_files=cast(int, row[13]),
+        excluded_files=cast(int, row[12]),
+        error_files=cast(int, row[13]),
+        remaining_files=cast(int, row[14]),
     )
 
 

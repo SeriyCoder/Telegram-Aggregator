@@ -215,7 +215,7 @@ def test_source_deletion_cascades_and_preserves_unselected_data(
     repository.set_collection_tag(collection.id, "2101", 11, "Local", True)
     repository.set_collection_tag(collection.id, "2102", 12, "Local", True)
 
-    repository.delete_sources(["2101"])
+    repository.delete_sources(["2101"], exclude_from_import=False)
 
     assert [source.telegram_id for source in repository.list_sources()] == ["2102"]
     assert repository.list_posts("2101") == []
@@ -244,6 +244,155 @@ def test_source_deletion_cascades_and_preserves_unselected_data(
     assert repository.list_posts("2101") == [removed_post]
 
 
+def test_deleted_source_stays_excluded_until_explicitly_allowed(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.telegram_export.inbox import sha256_file
+    from telegram_knowledge_base.adapters.telegram_export.parser import parse_export
+    from telegram_knowledge_base.application.importing import (
+        import_channel_export,
+        import_export_inbox,
+    )
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    old_export = inbox / "a-old.json"
+    changed_export = inbox / "b-changed.json"
+    neighbour_export = inbox / "c-neighbour.json"
+
+    def write_export(path: Path, channel_id: int, title: str, count: int = 1) -> None:
+        path.write_text(
+            json.dumps(
+                {
+                    "id": channel_id,
+                    "name": title,
+                    "type": "public_channel",
+                    "messages": [
+                        {
+                            "id": index + 1,
+                            "type": "message",
+                            "date_unixtime": str(1_767_225_600 + index),
+                            "text": f"synthetic {title} post {index}",
+                            "text_entities": [],
+                        }
+                        for index in range(count)
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    write_export(old_export, 2301, "Removed")
+    write_export(changed_export, 2301, "Removed", count=2)
+    write_export(neighbour_export, 2302, "Neighbour")
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    removed_post = Post(1, "synthetic removed post", "2026-01-01T00:00:00Z")
+    repository.save_inbox_import(
+        Source("2301", None, "Removed", True, True),
+        [removed_post],
+        sha256_file(old_export),
+        skipped_messages=0,
+    )
+    repository.delete_sources(["2301"])
+
+    reopened = Repository(database)
+    excluded_only = import_export_inbox(
+        reopened,
+        inbox,
+        candidate_paths=[old_export, changed_export],
+    )
+
+    assert excluded_only.files == []
+    assert excluded_only.excluded_files == 2
+    assert excluded_only.imported_files == 0
+    assert excluded_only.remaining_count == 0
+
+    report = import_export_inbox(reopened, inbox, limit=1)
+
+    assert report.excluded_files == 2
+    assert [item.source_title for item in report.files] == ["Neighbour"]
+    assert {source.telegram_id for source in reopened.list_sources()} == {"2302"}
+    assert reopened.list_posts("2301") == []
+    assert not reopened.has_imported_export(sha256_file(old_export))
+    assert not reopened.has_imported_export(sha256_file(changed_export))
+    assert reopened.has_imported_export(sha256_file(neighbour_export))
+    assert [
+        (item.telegram_id, item.title) for item in reopened.list_import_exclusions()
+    ] == [("2301", "Removed")]
+
+    with pytest.raises(ValueError, match="excluded"):
+        import_channel_export(reopened, parse_export(old_export))
+
+    reopened.remove_import_exclusion("2301")
+    assert reopened.list_posts("2301") == []
+    assert reopened.list_import_exclusions() == []
+    assert import_export_inbox(reopened, inbox).imported_files == 2
+    assert [post.message_id for post in reopened.list_posts("2301")] == [1, 2]
+
+
+def test_persistently_excluded_exports_do_not_consume_the_fifty_file_limit(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    excluded_export = json.dumps(
+        {
+            "id": 2401,
+            "name": "Removed",
+            "type": "public_channel",
+            "messages": [
+                {
+                    "id": 1,
+                    "type": "message",
+                    "date_unixtime": "1767225600",
+                    "text": "synthetic removed",
+                    "text_entities": [],
+                }
+            ],
+        }
+    )
+    for index in range(50):
+        (inbox / f"excluded-{index:02}.json").write_text(
+            excluded_export, encoding="utf-8"
+        )
+        (inbox / f"allowed-{index:02}.json").write_text(
+            json.dumps(
+                {
+                    "id": 3000 + index,
+                    "name": f"Allowed {index}",
+                    "type": "public_channel",
+                    "messages": [
+                        {
+                            "id": 1,
+                            "type": "message",
+                            "date_unixtime": "1767225600",
+                            "text": f"synthetic allowed {index}",
+                            "text_entities": [],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    repository.save_import(Source("2401", None, "Removed", True, True), [])
+    repository.delete_sources(["2401"])
+
+    report = import_export_inbox(repository, inbox, limit=50)
+
+    assert report.excluded_files == 50
+    assert report.imported_files == 50
+    assert report.remaining_count == 0
+    assert len(report.files) == 50
+    assert len(repository.list_sources()) == 50
+
+
 def test_unknown_source_id_aborts_bulk_deletion_without_partial_changes(
     repository: Repository,
 ) -> None:
@@ -254,6 +403,8 @@ def test_unknown_source_id_aborts_bulk_deletion_without_partial_changes(
 
     with pytest.raises(ValueError):
         repository.delete_sources(["2201", "missing"])
+
+    assert repository.list_import_exclusions() == []
 
     assert {source.telegram_id for source in repository.list_sources()} == {
         "2201",

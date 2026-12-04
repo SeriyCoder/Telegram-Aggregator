@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block title %}Импорт каналов{% endblock %}
+{% block content %}
+<h1>Импорт каналов</h1>
+<p>Здесь обрабатываются локальные файлы экспорта; приложение не скачивает сообщения из Telegram. <a href="/scheduler">Открыть планировщик</a>.</p>
+<section class="panel" id="import-inbox">
+  <div class="import-workspace">
+  <div class="import-folders">
+  <h2 id="import-directories">Папки импорта</h2>
+  {% if import_directory_error %}
+  <p class="notice error" role="alert">{{ import_directory_error }}</p>
+  {% endif %}
+  <p>Основная папка — положите сюда JSON-экспорты Telegram Desktop или папки экспорта:</p>
+  <p><code>{{ inbox_dir }}</code></p>
+  <h3>Добавленные папки</h3>
+  {% if import_directories %}
+  <ul class="import-directory-list">
+    {% for directory in import_directories %}
+    <li>
+      <code>{{ directory.path }}</code>
+      <form method="post" action="/sources/import-directories/{{ directory.id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="secondary" type="submit">Убрать из списка</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">Дополнительных папок нет.</p>
+  {% endif %}
+  <form method="post" action="/sources/import-directories/browse" class="import-directory-pick">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Добавить папку…</button>
+    <span class="muted">Откроется окно Windows «Выбор папки»; выбранная папка сразу добавится в список.</span>
+  </form>
+  <details class="import-directory-manual">
+    <summary>Ввести путь вручную</summary>
+    <form method="post" action="/sources/import-directories" class="import-directory-add">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="import-directory-path">Полный путь к папке</label>
+      <input id="import-directory-path" type="text" name="path" required
+        placeholder="C:\Users\...\Downloads\Telegram Desktop" autocomplete="off" spellcheck="false">
+      <button class="secondary" type="submit">Добавить по пути</button>
+    </form>
+  </details>
+  </div>
+  <div class="import-actions">
+  {% if import_notice == "busy" %}
+  <p class="notice" role="status">Импорт уже выполняется в другом окне или команде. Дождитесь его завершения.</p>
+  {% endif %}
+  <section class="import-job" id="import-job-status"
+    data-status-url="/sources/import-status"
+    data-initial-status="{{ import_job.status if import_job else 'idle' }}"
+    data-poll-interval="1000"
+    data-units="Б|КиБ|МиБ|ГиБ"
+    data-byte-template="{completed} / {total} проверено ({percent}%)."
+    data-count-template="Обработано файлов: {completed}/{total}; импортировано: {imported}; дубликатов: {duplicates}; отключённых: {disabled}; исключено: {excluded}; ошибок: {errors}; осталось: {remaining}."
+    data-label-idle="Проверка ещё не запускалась."
+    data-label-no-new-files="Новых файлов нет."
+    data-label-excluded-files="Новых файлов для импорта нет; исключено: {count}."
+    data-label-queued="Подготовка импорта…"
+    data-label-running="Импорт выполняется."
+    data-label-cancel-requested="Отмена будет выполнена после текущего файла."
+    data-label-completed="Импорт завершён."
+    data-label-completed-with-errors="Импорт завершён с ошибками отдельных файлов."
+    data-label-cancelled="Импорт отменён. Завершённые файлы сохранены."
+    data-label-interrupted="Импорт был прерван. Запустите проверку повторно."
+    data-label-failed="Импорт остановлен из-за ошибки. Запустите проверку повторно."
+    data-poll-error="Не удалось обновить статус. Обновите страницу для повторной проверки."
+    data-file-count-label="Файлы">
+    <p class="import-job-message" id="import-status-text" role="status" aria-live="polite">
+      {{ import_status_label }}
+    </p>
+    <progress id="import-progress" class="import-progress" max="100"
+      value="{% if import_job and import_job.total_bytes %}{{ import_job.completed_bytes * 100 // import_job.total_bytes }}{% else %}0{% endif %}"
+      aria-label="Доля проверенных байтов"
+      aria-valuetext="{% if import_job and import_job.total_bytes %}{{ import_job.completed_bytes }} / {{ import_job.total_bytes }} байт проверено ({{ import_job.completed_bytes * 100 // import_job.total_bytes }}%).{% else %}Прогресс пока не рассчитан{% endif %}"
+      {% if not import_job or not import_job.total_bytes %}hidden{% endif %}>
+      {% if import_job and import_job.total_bytes %}{{ import_job.completed_bytes * 100 // import_job.total_bytes }}{% else %}0{% endif %}%
+    </progress>
+    <p class="muted" id="import-progress-text">
+      {% if import_job and import_job.total_bytes %}
+      {{ import_job.completed_bytes }} / {{ import_job.total_bytes }} байт проверено
+      ({{ import_job.completed_bytes * 100 // import_job.total_bytes }}%).
+      {% endif %}
+    </p>
+    <p class="muted" id="import-file-counts">
+      {% if import_job %}
+      Обработано файлов: {{ import_job.completed_files }}/{{ import_job.total_files }};
+      импортировано: {{ import_job.imported_files }};
+      дубликатов: {{ import_job.duplicate_files }};
+      отключённых: {{ import_job.disabled_files }};
+      исключено: {{ import_job.excluded_files }};
+      ошибок: {{ import_job.error_files }};
+      осталось: {{ import_job.remaining_files }}.
+      {% else %}
+      Файлы ещё не проверялись.
+      {% endif %}
+    </p>
+  </section>
+  <form method="post" action="/sources/import-inbox" id="import-start-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" {% if import_active %}disabled{% endif %}>Импортировать новые экспорты</button>
+  </form>
+  <form method="post" action="/sources/import-inbox/cancel" id="import-cancel-form"
+    {% if not import_active or import_job.status == "cancel_requested" %}hidden{% endif %}>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary" type="submit" {% if import_job and import_job.status == "cancel_requested" %}disabled{% endif %}>
+      Отменить после текущего файла
+    </button>
+  </form>
+  <p class="muted">Импорт выполняется в фоне. Статус обновляется автоматически; страницу можно обновить вручную. Отмена вступает в силу после завершения текущего файла.</p>
+  </div>
+  </div>
+  <details>
+    <summary>Папки импорта: как это работает</summary>
+    <ol>
+      <li>Откройте канал или связанную группу в Telegram Desktop и выберите «Экспорт истории чата». Выберите формат JSON, задайте нужный период и снимите отметки со всех типов медиа.</li>
+      <li>Положите экспорт в основную папку или добавьте папку, где экспорты уже лежат, например <code>C:\Users\...\Downloads\Telegram Desktop</code>. Кнопка «Добавить папку…» открывает стандартное окно Windows «Выбор папки»; выбранная папка сразу добавляется в список. Окно может появиться поверх браузера или на панели задач. Путь можно и ввести вручную.</li>
+      <li>Нажмите «Импортировать новые экспорты». Добавление папки само ничего не импортирует.</li>
+    </ol>
+    <p>В основной папке читаются JSON-файлы в корне и <code>result.json</code> в подпапках первого уровня. В добавленной папке — JSON-файлы в корне и <code>result.json</code> во вложенных папках до трёх уровней, например <code>Telegram Desktop\Канал\ChatExport_2026-12-01\result.json</code>. Каждый экспорт распознаётся по содержимому, поэтому разные каналы в одной папке становятся разными источниками.</p>
+    <p>Уже обработанные файлы повторно не читаются, одинаковые копии в разных папках обрабатываются один раз. Повторные и пересекающиеся периоды безопасны: существующие публикации не дублируются. Ссылки, junction, сетевые пути и корень диска не поддерживаются.</p>
+    <p>За один запуск по всем папкам вместе обрабатывается не более 50 новых файлов; размер одного файла — до 512 МиБ. Остаток обработается следующим запуском.</p>
+    <p>«Убрать из списка» только перестаёт проверять папку: файлы, источники и публикации остаются. Чтобы удалить импортированные данные, откройте <a href="/sources">источники</a> и используйте предварительный просмотр. По умолчанию удалённый источник останется исключённым при будущих импортах, даже если его экспорт останется в папке. Разрешить повторный импорт можно при подтверждении удаления или позднее отдельным действием в списке исключений.</p>
+  </details>
+  <script src="/static/import-progress.js" defer></script>
+  {% if inbox_imports %}
+  <details class="import-history">
+  <summary>Последние успешные импорты</summary>
+  <ul>
+    {% for item in inbox_imports %}
+    <li>
+      {{ item.source_title }} — новые: {{ item.new_posts }},
+      существующие: {{ item.existing_posts }},
+      пропущено: {{ item.skipped_messages }}; {{ item.imported_at }}
+    </li>
+    {% endfor %}
+  </ul>
+  </details>
+  {% endif %}
+</section>
+{% endblock %}

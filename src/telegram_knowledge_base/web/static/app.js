@@ -44,7 +44,7 @@
     var focused = form.contains(document.activeElement) ? document.activeElement : event.submitter;
     var focusIndex = Array.prototype.indexOf.call(form.elements, focused);
     var state = {
-      path: window.location.pathname,
+      path: form.getAttribute("data-keep-path") || window.location.pathname,
       at: Date.now(),
       action: action,
       index: formsWithAction(action).indexOf(form),
@@ -101,13 +101,15 @@
 
   function focusTarget(found, state) {
     var form = found.form;
-    if (found.exact && state.focusIndex >= 0) {
-      var element = form.elements[state.focusIndex];
-      if (element && !element.disabled && element.type !== "hidden") {
-        return element;
-      }
+    if (anchorFor(form).hidden) {
+      return document.getElementById("source-list-status");
     }
-    return form.querySelector("button:not([disabled]), input:not([type=hidden]):not([disabled])");
+    var element = found.exact ? form.elements[state.focusIndex] : null;
+    if (!element || element.disabled || element.type === "hidden") {
+      element = form.querySelector("button:not([disabled]), input:not([type=hidden]):not([disabled])");
+    }
+    var closed = element && element.closest(".feed-publications details:not([open]), .feed-controls details:not([open])");
+    return closed ? closed.querySelector(":scope > summary") : element;
   }
 
   function restore() {
@@ -119,6 +121,9 @@
     var targetScroll = state.scrollY;
     if (found) {
       var anchor = anchorFor(found.form);
+      if (anchor.hidden) {
+        anchor = document.getElementById("source-list-status") || anchor;
+      }
       targetScroll = window.scrollY + anchor.getBoundingClientRect().top - state.top;
     }
     var apply = function () {

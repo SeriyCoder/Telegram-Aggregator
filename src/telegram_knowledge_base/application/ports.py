@@ -9,6 +9,7 @@ from telegram_knowledge_base.domain.models import (
     FeedHistoryState,
     FilterRule,
     ImportDirectory,
+    ImportExclusion,
     ImportJobState,
     ImportProgress,
     KnowledgeJobState,
@@ -76,6 +77,10 @@ class SourceAccessError(Exception):
     pass
 
 
+class ImportSourceExcludedError(ValueError):
+    pass
+
+
 class SourceResolver(Protocol):
     async def resolve(self, address: str) -> Source: ...
 
@@ -89,7 +94,15 @@ class SourceDeletionStore(Protocol):
         self, source_ids: tuple[str, ...]
     ) -> tuple[SourceDeletionSummary, ...]: ...
 
-    def delete_sources(self, source_ids: tuple[str, ...]) -> None: ...
+    def delete_sources(
+        self, source_ids: tuple[str, ...], *, exclude_from_import: bool = True
+    ) -> None: ...
+
+    def list_import_exclusions(self) -> list[ImportExclusion]: ...
+
+    def remove_import_exclusion(self, telegram_id: str) -> None: ...
+
+    def is_import_excluded(self, telegram_id: str) -> bool: ...
 
 
 class History(Protocol):
@@ -116,6 +129,8 @@ class SyncStore(Protocol):
 
 class ImportStore(Protocol):
     def source_enabled(self, source_id: str) -> bool | None: ...
+
+    def is_import_excluded(self, telegram_id: str) -> bool: ...
 
     def save_import(self, source: Source, posts: list[Post]) -> int: ...
 

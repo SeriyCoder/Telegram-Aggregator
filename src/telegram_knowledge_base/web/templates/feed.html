@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Лента{% endblock %}
 {% block content %}
-<section class="page-heading">
+<section class="page-heading feed-view-heading">
   <div>
     <p class="eyebrow">Локальная база</p>
     <h1>Публикации</h1>
@@ -17,26 +17,49 @@
   <fieldset class="feed-filter-search">
   <legend>Поиск и теги</legend>
   <label>Поиск
-    <input type="search" name="q" value="{{ filters.get('q', '') }}" placeholder="Слова из публикации">
+    <input id="feed-query" type="search" name="q" value="{{ filters.get('q', '') }}" placeholder="Слова из публикации">
   </label>
-  <label>Теги
+  <label>Включить теги
     <input name="tags" value="{{ filters.get('tags', '') }}" placeholder="python, политика">
   </label>
   <label>Исключить теги
     <input name="excluded_tags" value="{{ filters.get('excluded_tags', '') }}" placeholder="реклама, спам">
   </label>
   </fieldset>
+  {% set active_groups = [
+    'источники' if filters.get('sources') or filters.get('excluded_sources') else '',
+    'иерархические теги' if selected_taxonomy_includes or selected_taxonomy_excludes else '',
+    'период' if filters.get('from') or filters.get('to') else '',
+    'покрытие тегами' if filters.get('tag_count') else '',
+    'закладки' if filters.get('bookmark_state', 'all') != 'all' else '',
+    'закрепления' if filters.get('pin_state', 'all') != 'all' else ''
+  ] | select | join(', ') %}
+  <details class="feed-refinements">
+  <summary>Источники, период и другие условия{% if active_groups %} <span class="feed-active-groups">Применено: {{ active_groups }}</span>{% endif %}</summary>
+  <div class="feed-filter-pickers">
+  <fieldset class="feed-filter-sources">
+    <legend>Источники</legend>
+    {% for field, caption in (('sources', 'Включить'), ('excluded_sources', 'Исключить')) %}
+    <label>{{ caption }}
+      <select name="{{ field }}" multiple size="4">
+        {% for source in sources %}
+        <option value="{{ source.telegram_id }}" {% if source.telegram_id in filters.get(field, []) %}selected{% endif %}>{{ source.title }} · {{ source.telegram_id }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endfor %}
+  </fieldset>
   {% if taxonomy_filter_choices %}
   <fieldset class="feed-filter-taxonomy">
   <legend>Иерархические теги</legend>
-  <label>Включить области, подразделы или теги (OR)
+  <label>Включить
     <select name="taxonomy_include" multiple size="4">
       {% for value, label in taxonomy_filter_choices %}
       <option value="{{ value }}" {% if value in selected_taxonomy_includes %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
   </label>
-  <label>Исключить области, подразделы или теги (OR)
+  <label>Исключить
     <select name="taxonomy_exclude" multiple size="4">
       {% for value, label in taxonomy_filter_choices %}
       <option value="{{ value }}" {% if value in selected_taxonomy_excludes %}selected{% endif %}>{{ label }}</option>
@@ -45,31 +68,18 @@
   </label>
   </fieldset>
   {% endif %}
-  <fieldset class="feed-filter-sources">
-  <legend>Источники</legend>
-  <label>Источники — включить (OR)
-    <select name="sources" multiple size="4">
-      {% for source in sources %}
-      <option value="{{ source.telegram_id }}" {% if source.telegram_id in filters.get('sources', []) %}selected{% endif %}>Источник: {{ source.title }} · {{ source.telegram_id }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label>Источники — исключить (OR)
-    <select name="excluded_sources" multiple size="4">
-      {% for source in sources %}
-      <option value="{{ source.telegram_id }}" {% if source.telegram_id in filters.get('excluded_sources', []) %}selected{% endif %}>Источник: {{ source.title }} · {{ source.telegram_id }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  </fieldset>
+  </div>
   <fieldset class="feed-filter-secondary">
-  <legend>Уточнить выбор</legend>
+  <legend>Период и состояние</legend>
+  <div class="feed-filter-dates">
   <label>С даты
     <input type="datetime-local" name="from" value="{{ filters.get('from', '') }}">
   </label>
   <label>По дату
     <input type="datetime-local" name="to" value="{{ filters.get('to', '') }}">
   </label>
+  </div>
+  <div class="feed-filter-states">
   <label>Покрытие тегами
     <select name="tag_count">
       <option value="" {% if not filters.get('tag_count') %}selected{% endif %}>Все</option>
@@ -93,16 +103,46 @@
       <option value="not_pinned" {% if filters.get('pin_state') == 'not_pinned' %}selected{% endif %}>Без закрепления</option>
     </select>
   </label>
-  </fieldset>
-  <div class="feed-primary-actions">
-  <button type="submit">Применить фильтр</button>
-  <button class="secondary" type="submit" form="feed-filter-reset">Очистить фильтр</button>
   </div>
+  </fieldset>
+  </details>
 </form>
 <form id="feed-filter-reset" method="post" action="/feed/filters/apply">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 </form>
+<div class="feed-action-row">
+  <div class="feed-primary-actions">
+    <button form="feed-filters" type="submit">Применить фильтр</button>
+    <button class="secondary" type="submit" form="feed-filter-reset">Очистить фильтр</button>
+  </div>
+  <div class="feed-history" role="group" aria-label="История действий ленты">
+    <span class="muted">История действий</span>
+    <form method="post" action="/feed/actions/undo">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="return_to" value="/">
+      <button type="submit" {% if not history.can_undo %}disabled{% endif %}>Назад</button>
+    </form>
+    <form method="post" action="/feed/actions/redo">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="return_to" value="/">
+      <button type="submit" {% if not history.can_redo %}disabled{% endif %}>Вперёд</button>
+    </form>
+  </div>
+</div>
 <div class="feed-filter-tools">
+<div class="active-feed-rules" id="active-feed-rules">
+  <strong>Постоянные правила:</strong>
+  {% for rule in rules if rule.enabled %}
+  <span class="feed-rule-chip">{{ 'Включить' if rule.kind == 'include' else 'Исключить' }}: {{ rule.phrase }}</span>
+  {% else %}
+  <span class="muted">нет активных</span>
+  {% endfor %}
+</div>
+<details class="feed-rules" id="feed-rules"{% if rules_open %} open{% endif %}>
+  <summary>Управление постоянными правилами</summary>
+  <p>Постоянные правила действуют на ленту и обновление состава сборника. Включающие фразы объединяются по принципу «любая», исключающие имеют приоритет. Текущий фильтр выше меняет только критерии просмотра. Правила не удаляют публикации, не фильтруют импорт и не меняют уже сохранённый снимок сборника.</p>
+  {% include "_filter_rules.html" %}
+</details>
 <details class="feed-saved-filters">
   <summary>Сохранённые фильтры</summary>
   <div class="feed-saved-content">
@@ -130,20 +170,6 @@
   </form>
   </div>
 </details>
-<div class="feed-history" role="group" aria-label="История действий ленты">
-  <span class="muted">История действий</span>
-  <form method="post" action="/feed/actions/undo">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="return_to" value="/">
-    <button type="submit" {% if not history.can_undo %}disabled{% endif %}>Назад</button>
-  </form>
-  <form method="post" action="/feed/actions/redo">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="return_to" value="/">
-    <button type="submit" {% if not history.can_redo %}disabled{% endif %}>Вперёд</button>
-  </form>
-</div>
-</div>
 <details class="help-panel compact-help coverage-filter-help">
   <summary>Как работают фильтры, теги и история?</summary>
   <p>Внутри каждого списка достаточно одного совпадения; включённые категории пересекаются. Исключённый тег или источник имеет приоритет. Системный чип «Источник: …» выбирает точный Telegram ID и не является пользовательским тегом.</p>
@@ -151,50 +177,48 @@
   <p>Сохранённый фильтр — живая комбинация критериев, а не снимок сборника. Крестик убирает пользовательский тег только с этого поста и подавляет его автоматические причины; явное добавление возвращает ручную отметку.</p>
   <p>«Назад» и «Вперёд» меняют только три последних действия ленты: фильтры, закладки, закрепления и пользовательские теги. Действия в сборниках, правила, каталог и блокировки причин в историю не входят.</p>
 </details>
-</section>
 <details class="help-panel compact-help">
   <summary>Как работают закладки и закрепления?</summary>
   <p>Закладка отмечает публикацию во всём локальном архиве. Закрепление отдельно поднимает публикацию в подборках закреплённых; лимит действует для каждого источника. Срок вводится по местному времени, пустое поле означает бессрочно. Истёкшие закрепления перестают отображаться.</p>
 </details>
+</div>
+</section>
 <datalist id="tag-options">
   {% for tag in tags %}<option value="{{ tag.name }}">{% endfor %}
 </datalist>
 
-<section class="feed" aria-label="Публикации">
+<section class="feed feed-publications" aria-label="Публикации">
   {% for record in page.items %}
   <article class="post">
     <header>
-      <div>
-        <strong>{{ record.source_title }}</strong>
-        <p class="post-meta">{{ record.post.published_at }}</p>
-      </div>
+      <strong>{{ record.source_title }}</strong>
+      <p class="post-meta">{{ record.post.published_at }}</p>
       <form method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/bookmark">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="history_scope" value="feed">
         <input type="hidden" name="return_to" value="/">
-        <button class="icon-button" type="submit" name="present" value="{% if not record.bookmarked %}on{% endif %}" aria-label="Закладка">
+        <button class="icon-button" type="submit" name="present" value="{% if not record.bookmarked %}on{% endif %}" aria-label="Закладка" aria-pressed="{{ 'true' if record.bookmarked else 'false' }}">
           {% if record.bookmarked %}В закладках{% else %}Сохранить{% endif %}
         </button>
       </form>
     </header>
-    <form class="pin-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/pin">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="history_scope" value="feed">
-      <input type="hidden" name="return_to" value="/">
-      {% if not record.pinned %}
-      <label>Закрепить до (необязательно)
-        <input type="datetime-local" name="expires_at">
-      </label>
-      <button type="submit" name="present" value="on">Закрепить</button>
-      {% else %}
-      <span class="muted">Закреплено</span>
-      <label>Изменить срок (пусто — бессрочно)
-        <input type="datetime-local" name="expires_at">
-      </label>
-      <button type="submit" name="present" value="on">Обновить срок</button>
-      <button class="secondary" type="submit" name="present" value="off">Снять</button>
-      {% endif %}
-    </form>
+    <details class="feed-pin{% if record.pinned %} is-pinned{% endif %}">
+      <summary>{{ 'Закреплено' if record.pinned else 'Без закрепления' }}</summary>
+      <form class="pin-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/pin">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="history_scope" value="feed">
+        <input type="hidden" name="return_to" value="/">
+        <label>{{ 'Изменить срок' if record.pinned else 'Закрепить до' }} (пусто — бессрочно)
+          <input type="datetime-local" name="expires_at">
+        </label>
+        {% if record.pinned %}
+        <button type="submit" name="present" value="on">Обновить срок</button>
+        <button class="secondary" type="submit" name="present" value="off">Снять</button>
+        {% else %}
+        <button type="submit" name="present" value="on">Закрепить</button>
+        {% endif %}
+      </form>
+    </details>
     <div class="post-text">{{ record.post.text }}</div>
     <footer class="feed-post-footer">
       {% if record.tags | length < 3 %}
@@ -281,7 +305,11 @@
     </footer>
   </article>
   {% else %}
-  <p class="empty">Публикации не найдены. Измените фильтры или выполните локальный импорт.</p>
+  <div class="feed-empty">
+    <h2>Публикации не найдены</h2>
+    <p>Попробуйте убрать одно из условий поиска. Если архив ещё пуст, выполните локальный импорт на странице «Источники».</p>
+    <a href="#feed-query">Вернуться к фильтрам</a>
+  </div>
   {% endfor %}
 </section>
 {% if page.next_cursor %}

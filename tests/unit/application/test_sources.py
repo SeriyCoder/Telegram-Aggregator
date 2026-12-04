@@ -39,7 +39,9 @@ class DeletionStore:
         self.previewed.append(source_ids)
         return source_ids
 
-    def delete_sources(self, source_ids: tuple[str, ...]) -> None:
+    def delete_sources(
+        self, source_ids: tuple[str, ...], *, exclude_from_import: bool = True
+    ) -> None:
         missing = set(source_ids) - self.source_ids
         if missing:
             raise ValueError("A selected source does not exist.")

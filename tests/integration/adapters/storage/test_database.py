@@ -56,7 +56,7 @@ def test_export_target_migration_preserves_existing_posts(tmp_path: Path) -> Non
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' "
             "AND name = 'export_targets'"
@@ -65,6 +65,85 @@ def test_export_target_migration_preserves_existing_posts(tmp_path: Path) -> Non
             ("preserved post",)
         ]
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_version_eighteen_migration_preserves_import_and_job_state(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.domain.models import (
+        ImportJobState,
+        Post,
+        PostQuery,
+        Source,
+    )
+
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    export_hash = "a" * 64
+    post = Post(10, "preserved post", "2026-01-01T00:00:00Z")
+    repository.save_inbox_import(
+        Source("123", None, "Preserved", True, True),
+        [post],
+        export_hash,
+        skipped_messages=0,
+    )
+    tag = repository.create_tag("Preserved tag", "preserved tag", None)
+    repository.set_manual_tag("123", 10, tag.id, True)
+    repository.set_bookmark("123", 10, True)
+    collection = repository.create_collection(
+        "Preserved collection", PostQuery(source_ids=("123",))
+    )
+    repository.refresh_collection(collection.id)
+    repository.set_scheduler_exclusions(["456"])
+    repository.save_import_job_state(
+        ImportJobState(
+            job_id="preserved-job",
+            status="completed",
+            started_at="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:01Z",
+            imported_files=1,
+        )
+    )
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE import_exclusions")
+        connection.execute("ALTER TABLE import_job_state DROP COLUMN excluded_files")
+        connection.execute("PRAGMA user_version = 18")
+
+    initialize_database(database)
+
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
+        assert connection.execute("SELECT text FROM posts").fetchall() == [
+            ("preserved post",)
+        ]
+        assert connection.execute("SELECT name FROM tags").fetchall() == [
+            ("Preserved tag",)
+        ]
+        assert connection.execute(
+            "SELECT COUNT(*) FROM tag_assignments"
+        ).fetchone() == (1,)
+        assert connection.execute("SELECT COUNT(*) FROM bookmarks").fetchone() == (1,)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM saved_collection_items"
+        ).fetchone() == (1,)
+        assert connection.execute(
+            "SELECT content_sha256 FROM export_imports"
+        ).fetchall() == [(export_hash,)]
+        assert connection.execute(
+            "SELECT telegram_id FROM scheduler_exclusions"
+        ).fetchall() == [("456",)]
+        assert connection.execute(
+            "SELECT excluded_files FROM import_job_state"
+        ).fetchall() == [(0,)]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert Repository(database).list_import_exclusions() == []
+    job = Repository(database).get_import_job_state()
+    assert job is not None
+    assert job.job_id == "preserved-job"
 
 
 @pytest.mark.deferred
@@ -97,7 +176,7 @@ def test_version_fourteen_database_migrates_scheduler_tables_without_losing_post
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute("SELECT text FROM posts").fetchall() == [
             ("preserved post",)
         ]
@@ -175,7 +254,7 @@ def test_version_thirteen_database_migrates_import_job_state_without_losing_post
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute("SELECT text FROM posts").fetchall() == [
             ("preserved post",)
         ]
@@ -273,7 +352,7 @@ def test_version_seven_database_migrates_import_journal_without_losing_posts(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 18
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 19
         assert connection.execute("SELECT text FROM posts").fetchall() == [
             ("preserved",)
         ]
@@ -314,7 +393,7 @@ def test_version_twelve_database_migrates_feed_workspace_without_losing_posts(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute("SELECT text FROM posts").fetchall() == [
             ("preserved post",)
         ]
@@ -380,7 +459,7 @@ def test_version_two_database_backfills_search_and_knowledge_schema(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 18
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 19
         tables = {
             row[0]
             for row in connection.execute(
@@ -517,7 +596,7 @@ def test_version_sixteen_migrates_taxonomy_without_losing_existing_state(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute("SELECT text FROM posts").fetchall() == [
             ("preserved post",)
         ]
@@ -576,7 +655,7 @@ def test_version_three_database_adds_web_auth_without_losing_knowledge(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -634,7 +713,7 @@ def test_version_four_database_migrates_manual_tags_to_context_schema(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -707,7 +786,7 @@ def test_version_six_preserves_suggestions_and_assignment_preview(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute(
             "SELECT analysis_target FROM tagging_runs WHERE id = 1"
         ).fetchone() == ("combined",)
@@ -774,7 +853,7 @@ def test_version_eight_migration_preserves_assignments_and_blocks(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute(
             "SELECT origin FROM tag_assignments ORDER BY origin"
         ).fetchall() == [("context",), ("manual",)]
@@ -819,7 +898,7 @@ def test_version_ten_migration_adds_collections_and_pins_without_losing_posts(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -893,7 +972,7 @@ def test_version_nine_migration_preserves_assignments_and_marks_old_runs_all(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute(
             "SELECT name, key, color FROM tags WHERE id = 1"
         ).fetchone() == ("Python", "python", "#3572A5")
@@ -934,7 +1013,7 @@ def test_import_directories_migration_preserves_data_and_adds_table(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute("SELECT telegram_id FROM sources").fetchall() == [
             ("123",)
         ]
@@ -972,7 +1051,7 @@ def test_version_seventeen_database_migrates_telegram_scheduler_defaults(
     initialize_database(database)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (19,)
         assert connection.execute("SELECT text FROM posts").fetchall() == [
             ("preserved post",)
         ]

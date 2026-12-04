@@ -34,3 +34,10 @@
 | 2026-12-02 | FUTURE-06 | Автообновление и фоновые задания знаний | `doc/work/archive/phase-1/FUTURE-06-memo.md`, `FUTURE-06-test-plan.md` |
 | 2026-12-02 | FUTURE-25 | Иерархический каталог тегов и локальная классификация | `doc/work/archive/phase-1/FUTURE-25-memo.md`, `FUTURE-25-test-plan.md` |
 | 2026-12-04 | FUTURE-27 | Упрощённый локальный экспорт выбранных каналов через Telegram Desktop | `doc/work/archive/phase-1/FUTURE-27-memo.md`, `FUTURE-27-test-plan.md` |
+| 2026-12-04 | UDR-12 | Не импортировать заново удалённый источник | `doc/work/archive/phase-1/UDR-12-memo.md`, `UDR-12-test-plan.md` |
+| 2026-12-04 | UDR-17 | Компактный редизайн ленты публикаций | `doc/work/archive/phase-1/UDR-17-memo.md`, `UDR-17-test-plan.md` |
+| 2026-12-04 | UDR-01 | Сворачиваемые напоминания об экспорте | `doc/work/archive/phase-1/UDR-01-memo.md`, `UDR-01-test-plan.md` |
+| 2026-12-04 | UDR-15 (UDR-02–05, UDR-16) | Единый раздел импорта каналов | `doc/work/archive/phase-1/UDR-15-memo.md`, `UDR-15-test-plan.md` |
+| 2026-12-04 | UDR-06 (UDR-07–11) | Компактное управление источниками | `doc/work/archive/phase-1/UDR-06-memo.md`, `UDR-06-test-plan.md` |
+| 2026-12-04 | UDR-14 | Постоянные правила внутри ленты | `doc/work/archive/phase-1/UDR-14-memo.md`, `UDR-14-test-plan.md` |
+| 2026-12-04 | UDR-13 | Стабильная навигация и статус проверки | `doc/work/archive/phase-1/UDR-13-memo.md`, `UDR-13-test-plan.md` |

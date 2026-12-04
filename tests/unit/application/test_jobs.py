@@ -169,6 +169,47 @@ def test_preview_cycle_imports_and_prepares_preview_without_context_assignments(
     assert _context_assignments(repository, "111") == 0
 
 
+def test_udr06_paused_source_skips_import_and_cycle_until_resumed(
+    repository: Repository, inbox: Path
+) -> None:
+    from telegram_knowledge_base.application.importing import import_export_inbox
+    from telegram_knowledge_base.application.jobs import run_knowledge_cycle
+
+    repository.create_tag("Approved", "approved", None)
+    first = inbox / "alpha.json"
+    first.write_text(_document(111, "Alpha"), encoding="utf-8")
+    assert import_export_inbox(repository, inbox).imported_files == 1
+    second = inbox / "alpha-next.json"
+    second.write_text(_document(111, "Alpha", offset=10), encoding="utf-8")
+    repository.set_enabled("111", False)
+    engine = FakeEngine()
+
+    paused = run_knowledge_cycle(
+        repository,
+        engine,
+        inbox,
+        settings=repository.get_scheduler_settings(),
+        now=_clock(START),
+    )
+    assert paused.new_posts == 0
+    assert paused.sources_processed == 0
+    assert repository.count_posts() == 1
+    assert engine.analyzed == []
+
+    repository.set_enabled("111", True)
+    resumed = run_knowledge_cycle(
+        repository,
+        engine,
+        inbox,
+        settings=repository.get_scheduler_settings(),
+        now=_clock(START + timedelta(hours=1)),
+    )
+    assert resumed.new_posts == 1
+    assert resumed.sources_processed == 1
+    assert repository.count_posts() == 2
+    assert engine.analyzed == ["111"]
+
+
 def test_autotag_cycle_applies_only_its_own_preview_of_approved_tags(
     repository: Repository, inbox: Path
 ) -> None:

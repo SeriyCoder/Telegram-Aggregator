@@ -13,7 +13,11 @@ from telegram_knowledge_base.adapters.telegram_export.inbox import (
 from telegram_knowledge_base.adapters.telegram_export.parser import (
     parse_export,
 )
-from telegram_knowledge_base.application.ports import ImportDirectoryStore, ImportStore
+from telegram_knowledge_base.application.ports import (
+    ImportDirectoryStore,
+    ImportSourceExcludedError,
+    ImportStore,
+)
 from telegram_knowledge_base.domain.models import (
     ChannelExport,
     ExportKind,
@@ -48,6 +52,8 @@ def _validate_export(store: ImportStore, export: ChannelExport) -> None:
     )
     if not valid_channel and not valid_discussion:
         raise ValueError("Only channel exports can be imported.")
+    if store.is_import_excluded(source.telegram_id):
+        raise ImportSourceExcludedError("The selected source is excluded from import.")
     if store.source_enabled(source.telegram_id) is False:
         raise SourceDisabledError(
             "The selected source is disabled; enable it before importing."
@@ -163,9 +169,10 @@ def import_export_inbox(
             )
             return
 
-        if excluded_source_ids is not None and (
-            export.source.telegram_id in excluded_source_ids
-        ):
+        if (
+            excluded_source_ids is not None
+            and export.source.telegram_id in excluded_source_ids
+        ) or store.is_import_excluded(export.source.telegram_id):
             excluded_files += 1
             return
         if selected_source_ids is not None and (
@@ -187,6 +194,8 @@ def import_export_inbox(
                 content_sha256,
                 skipped_messages=export.skipped_messages,
             )
+        except ImportSourceExcludedError:
+            excluded_files += 1
         except SourceDisabledError:
             add_result(InboxImportItem(status="disabled"))
         except ValueError:

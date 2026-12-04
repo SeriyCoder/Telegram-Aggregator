@@ -32,21 +32,8 @@
   <p class="scheduler-folder-state">
     {% if has_exports %}Найдены поддерживаемые экспорты.{% else %}Пока нет поддерживаемых экспортов.{% endif %}
   </p>
-  <p>Основная папка и дополнительные папки берутся из раздела «Источники».</p>
-  {% if import_directory_names %}
-  <ul class="scheduler-folder-list">
-    {% for name in import_directory_names %}<li>{{ name }}</li>{% endfor %}
-  </ul>
-  {% endif %}
-  <form method="post" action="/scheduler/import-directories/browse" class="scheduler-picker">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">Выбрать папку с экспортами…</button>
-    <a class="button secondary" href="/sources#import-directories">Управлять папками</a>
-  </form>
-  <details class="compact-help">
-    <summary>Как подготовить экспорт</summary>
-    <p>В Telegram Desktop экспортируйте историю нужного канала в формате JSON и положите полученный файл или папку экспорта в выбранную папку. Повторяющиеся публикации пропускаются. Приложение не управляет Telegram Desktop и не получает сообщения самостоятельно.</p>
-  </details>
+  <p>Основная и дополнительные папки общие для ручного импорта и планировщика.</p>
+  <a class="button secondary" href="/imports#import-directories">Управлять папками импорта</a>
 </section>
 
 <section class="panel scheduler-settings" aria-labelledby="scheduler-settings-heading">
