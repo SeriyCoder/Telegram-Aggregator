@@ -38,7 +38,14 @@ class Store:
     ) -> None:
         self.calls.append(("set_manual_tag", (source_id, message_id, tag_id, present)))
 
-    def set_bookmark(self, source_id: str, message_id: int, present: bool) -> None:
+    def set_bookmark(
+        self,
+        source_id: str,
+        message_id: int,
+        present: bool,
+        *,
+        expires_at: str | None = None,
+    ) -> None:
         self.calls.append(("set_bookmark", (source_id, message_id, present)))
 
     def query_posts(self, query: PostQuery) -> PostPage:

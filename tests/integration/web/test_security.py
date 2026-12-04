@@ -308,10 +308,12 @@ def test_collection_creation_requires_csrf_and_loopback_origin_without_echoing_c
     )
 
 
-def test_pin_mutation_requires_authentication_and_csrf(client: TestClient) -> None:
+def test_favorite_expiry_requires_authentication_csrf_and_does_not_echo_input(
+    client: TestClient,
+) -> None:
     unauthenticated = client.post(
-        "/posts/1001/1/pin",
-        data={"present": "on"},
+        "/posts/1001/1/bookmark",
+        data={"present": "on", "expires_at": "2099-01-01T10:00"},
         follow_redirects=False,
     )
 
@@ -331,18 +333,34 @@ def test_pin_mutation_requires_authentication_and_csrf(client: TestClient) -> No
     feed = client.get("/")
     token = csrf_token(feed.text)
     missing_token = client.post(
-        "/posts/1001/1/pin",
-        data={"present": "on"},
+        "/posts/1001/1/bookmark",
+        data={"present": "on", "expires_at": "2099-01-01T10:00"},
         headers={"Origin": "http://127.0.0.1:8765"},
     )
     foreign_origin = client.post(
-        "/posts/1001/1/pin",
-        data={"present": "on", "csrf_token": token},
+        "/posts/1001/1/bookmark",
+        data={"present": "on", "expires_at": "2099-01-01T10:00", "csrf_token": token},
         headers={"Origin": "https://evil.invalid"},
+    )
+    secret_marker = "secret-expiry-marker-7731"
+    invalid = client.post(
+        "/posts/1001/1/bookmark",
+        data={"present": "on", "expires_at": secret_marker, "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    past = client.post(
+        "/posts/1001/1/bookmark",
+        data={"present": "on", "expires_at": "2000-01-01T10:00", "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
     )
 
     assert missing_token.status_code == 403
     assert foreign_origin.status_code == 403
+    assert invalid.status_code == 400
+    assert secret_marker not in invalid.text
+    assert past.status_code == 400
+    assert "2000-01-01" not in past.text
+    assert "Python новости" not in client.get("/?bookmark_state=bookmarked").text
 
 
 def test_post_mutation_requires_csrf_and_exact_loopback_origin(

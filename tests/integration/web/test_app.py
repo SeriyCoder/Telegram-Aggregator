@@ -723,44 +723,63 @@ def test_bookmark_toggle_changes_the_bookmarked_feed(client: TestClient) -> None
     assert "Экономика" in all_posts.text
 
 
-def test_pin_toggle_changes_the_pinned_feed(client: TestClient) -> None:
-    setup = client.get("/setup")
-    client.post(
-        "/setup",
+def test_favorite_with_expiration_is_hidden_after_expiry_and_can_be_readded(
+    client: TestClient, web_database: Path
+) -> None:
+    import sqlite3
+
+    from telegram_knowledge_base.domain.models import PostQuery
+
+    token = _setup_session(client)
+    headers = {"Origin": "http://127.0.0.1:8765"}
+    response = client.post(
+        "/posts/1001/1/bookmark",
         data={
-            "password": "local-only-password",
-            "confirm_password": "local-only-password",
-            "csrf_token": csrf_token(setup.text),
+            "present": "on",
+            "expires_at": "2099-01-01T10:00",
+            "csrf_token": token,
         },
-        headers={"Origin": "http://127.0.0.1:8765"},
-        follow_redirects=True,
-    )
-    feed = client.get("/")
-    response = client.post(
-        "/posts/1001/1/pin",
-        data={"present": "on", "csrf_token": csrf_token(feed.text)},
-        headers={"Origin": "http://127.0.0.1:8765"},
+        headers=headers,
     )
 
     assert response.status_code == 303
-    pinned = client.get("/?pin_state=pinned")
-    assert "Python новости" in pinned.text
-    assert "Экономика" not in pinned.text
+    favorites = client.get("/?bookmark_state=bookmarked")
+    assert "Python новости" in favorites.text
+    assert "Экономика" not in favorites.text
+    repository = Repository(web_database)
+    record = repository.query_posts(PostQuery(source_id="1001")).items[0]
+    assert record.bookmarked is True
+    assert record.bookmark_expires_at is not None
+    assert record.bookmark_expires_at.startswith("2099-01-01T")
 
-    response = client.post(
-        "/posts/1001/1/pin",
-        data={"present": "off", "csrf_token": csrf_token(pinned.text)},
-        headers={"Origin": "http://127.0.0.1:8765"},
+    with sqlite3.connect(web_database) as connection:
+        connection.execute("UPDATE bookmarks SET expires_at = '2000-01-01T00:00:00Z'")
+    assert "Python новости" not in client.get("/?bookmark_state=bookmarked").text
+    with sqlite3.connect(web_database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM bookmarks").fetchone()[0] == 1
+
+    readded = client.post(
+        "/posts/1001/1/bookmark",
+        data={"present": "on", "csrf_token": token},
+        headers=headers,
     )
-    assert response.status_code == 303
-    assert "Python новости" not in client.get("/?pin_state=pinned").text
+    assert readded.status_code == 303
+    record = repository.query_posts(PostQuery(source_id="1001")).items[0]
+    assert record.bookmarked is True
+    assert record.bookmark_expires_at is None
+    legacy_route = client.post(
+        "/posts/1001/1/pin",
+        data={"present": "on", "csrf_token": token},
+        headers=headers,
+    )
+    assert legacy_route.status_code in {404, 405}
 
 
 def test_collection_snapshot_changes_only_after_manual_refresh(
     client: TestClient, web_database: Path
 ) -> None:
     from telegram_knowledge_base.adapters.storage.repository import Repository
-    from telegram_knowledge_base.domain.models import Post, Source
+    from telegram_knowledge_base.domain.models import Post, PostQuery, Source
 
     setup = client.get("/setup")
     client.post(
@@ -801,7 +820,6 @@ def test_collection_snapshot_changes_only_after_manual_refresh(
             "collection_tags": "",
             "tag_count": "",
             "bookmark_state": "all",
-            "pin_state": "all",
             "csrf_token": csrf_token(collection.text),
         },
         headers={"Origin": "http://127.0.0.1:8765"},
@@ -828,18 +846,24 @@ def test_collection_snapshot_changes_only_after_manual_refresh(
     refreshed_page = client.get(collection_url)
     assert "synthetic-refresh-marker" in refreshed_page.text
     assert f'value="{collection_url}"' in refreshed_page.text
-    pin = client.post(
-        "/posts/1001/987654/pin",
+    favorite = client.post(
+        "/posts/1001/987654/bookmark",
         data={
             "present": "on",
+            "expires_at": "2099-01-01T10:00",
             "return_to": collection_url,
             "csrf_token": csrf_token(refreshed_page.text),
         },
         headers={"Origin": "http://127.0.0.1:8765"},
     )
-    assert pin.status_code == 303
-    assert pin.headers["location"] == collection_url
+    assert favorite.status_code == 303
+    assert favorite.headers["location"] == collection_url
     assert not Repository(web_database).feed_history_state().can_undo
+    marked = Repository(web_database).query_posts(
+        PostQuery(source_id="1001", bookmark_state="bookmarked")
+    )
+    assert [record.post.message_id for record in marked.items] == [987654]
+    assert marked.items[0].bookmark_expires_at is not None
 
 
 def test_tag_and_rule_forms_update_visible_feed(client: TestClient) -> None:
@@ -2384,7 +2408,7 @@ def test_get_navigation_does_not_replace_the_last_explicit_feed_filter(
     assert re.search(r'name="tags"[^>]*value="python"', explicit_state.text)
 
 
-def test_feed_actions_undo_and_redo_bookmark_pin_and_tag_removal(
+def test_feed_actions_undo_and_redo_favorite_expiration_and_tag_removal(
     client: TestClient, web_database: Path
 ) -> None:
     from telegram_knowledge_base.domain.models import PostQuery
@@ -2397,7 +2421,10 @@ def test_feed_actions_undo_and_redo_bookmark_pin_and_tag_removal(
 
     actions = (
         ("/posts/1001/1/bookmark", {"present": "on"}),
-        ("/posts/1001/1/pin", {"present": "on"}),
+        (
+            "/posts/1001/1/bookmark",
+            {"present": "on", "expires_at": "2099-01-01T10:00"},
+        ),
         (f"/posts/1001/1/tags/{tag.id}/remove", {}),
     )
     for path, data in actions:
@@ -2410,21 +2437,29 @@ def test_feed_actions_undo_and_redo_bookmark_pin_and_tag_removal(
 
     record = repository.query_posts(PostQuery(source_id="1001")).items[0]
     assert record.bookmarked is True
-    assert record.pinned is True
+    assert record.bookmark_expires_at is not None
+    expiry = record.bookmark_expires_at
     assert tag not in record.tags
 
-    for _ in range(3):
-        response = client.post(
-            "/feed/actions/undo",
-            data={"csrf_token": token},
-            headers=headers,
-        )
-        assert response.status_code == 303
+    response = client.post(
+        "/feed/actions/undo", data={"csrf_token": token}, headers=headers
+    )
+    assert response.status_code == 303
+    response = client.post(
+        "/feed/actions/undo", data={"csrf_token": token}, headers=headers
+    )
+    assert response.status_code == 303
+    record = repository.query_posts(PostQuery(source_id="1001")).items[0]
+    assert record.bookmarked is True
+    assert record.bookmark_expires_at is None
+    assert tag in record.tags
 
+    response = client.post(
+        "/feed/actions/undo", data={"csrf_token": token}, headers=headers
+    )
+    assert response.status_code == 303
     record = repository.query_posts(PostQuery(source_id="1001")).items[0]
     assert record.bookmarked is False
-    assert record.pinned is False
-    assert tag in record.tags
 
     for _ in range(3):
         response = client.post(
@@ -2436,7 +2471,7 @@ def test_feed_actions_undo_and_redo_bookmark_pin_and_tag_removal(
 
     record = repository.query_posts(PostQuery(source_id="1001")).items[0]
     assert record.bookmarked is True
-    assert record.pinned is True
+    assert record.bookmark_expires_at == expiry
     assert tag not in record.tags
 
 
@@ -2524,65 +2559,69 @@ def test_feed_filter_changes_can_be_undone_and_redone(client: TestClient) -> Non
     assert 'name="tags" value="python"' in client.get("/").text
 
 
-def test_redo_pin_keeps_history_when_pin_limit_is_temporarily_full(
+def test_legacy_pin_and_bookmark_history_entries_replay_as_favorites(
     client: TestClient, web_database: Path
 ) -> None:
-    from telegram_knowledge_base.adapters.storage.repository import Repository
-    from telegram_knowledge_base.domain.models import Post, PostQuery, Source
+    import json
+    import sqlite3
+
+    from telegram_knowledge_base.domain.models import PostQuery
 
     repository = Repository(web_database)
-    repository.save_import(
-        Source("1001", None, "Synthetic", True, True),
-        [
-            Post(
-                message_id,
-                f"pin history {message_id}",
-                f"2026-02-01T00:00:{message_id % 60:02d}Z",
-            )
-            for message_id in range(200, 211)
-        ],
-    )
     token = _setup_session(client)
     headers = {"Origin": "http://127.0.0.1:8765"}
+    legacy_stack = [
+        {
+            "kind": "bookmark",
+            "source_id": "1001",
+            "message_id": 2,
+            "before": {"present": False},
+            "after": {"present": True},
+        },
+        {
+            "kind": "pin",
+            "source_id": "1001",
+            "message_id": 1,
+            "before": {"present": False, "expires_at": None},
+            "after": {"present": True, "expires_at": "2099-01-01T08:00:00Z"},
+        },
+    ]
+    with sqlite3.connect(web_database) as connection:
+        source_db_id = connection.execute(
+            "SELECT id FROM sources WHERE telegram_id = '1001'"
+        ).fetchone()[0]
+        connection.executemany(
+            "INSERT INTO bookmarks (source_id, message_id, created_at, expires_at) "
+            "VALUES (?, ?, '2026-01-01T00:00:00Z', ?)",
+            [(source_db_id, 1, "2099-01-01T08:00:00Z"), (source_db_id, 2, None)],
+        )
+        connection.execute(
+            "UPDATE feed_preferences SET undo_stack_json = ?, "
+            "redo_stack_json = '[]' WHERE id = 1",
+            (json.dumps(legacy_stack),),
+        )
 
-    pinned = client.post(
-        "/posts/1001/200/pin",
-        data={"present": "on", "csrf_token": token},
-        headers=headers,
+    for _ in range(2):
+        undone = client.post(
+            "/feed/actions/undo", data={"csrf_token": token}, headers=headers
+        )
+        assert undone.status_code == 303
+    assert (
+        repository.query_posts(
+            PostQuery(source_id="1001", bookmark_state="bookmarked")
+        ).items
+        == []
     )
-    assert pinned.status_code == 303
-    undone = client.post(
-        "/feed/actions/undo", data={"csrf_token": token}, headers=headers
-    )
-    assert undone.status_code == 303
 
-    for message_id in range(201, 211):
-        repository.set_pin("1001", message_id, expires_at=None, limit_per_source=10)
-
-    conflicted = client.post(
+    redone = client.post(
         "/feed/actions/redo", data={"csrf_token": token}, headers=headers
     )
-    assert conflicted.status_code == 409
-    assert repository.feed_history_state().can_redo
-    assert repository.query_posts(PostQuery(source_id="1001", pin_state="pinned")).items
-    assert all(
-        record.post.message_id != 200
-        for record in repository.query_posts(
-            PostQuery(source_id="1001", pin_state="pinned")
-        ).items
-    )
-
-    repository.remove_pin("1001", 201)
-    retried = client.post(
-        "/feed/actions/redo", data={"csrf_token": token}, headers=headers
-    )
-    assert retried.status_code == 303
-    assert any(
-        record.post.message_id == 200
-        for record in repository.query_posts(
-            PostQuery(source_id="1001", pin_state="pinned")
-        ).items
-    )
+    assert redone.status_code == 303
+    restored = repository.query_posts(
+        PostQuery(source_id="1001", bookmark_state="bookmarked")
+    ).items
+    assert [record.post.message_id for record in restored] == [2]
+    assert restored[0].bookmark_expires_at is None
 
 
 def test_undo_never_recreates_a_source_deleted_after_its_feed_action(

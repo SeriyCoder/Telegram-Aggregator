@@ -53,7 +53,6 @@ from telegram_knowledge_base.application.collections import (
 from telegram_knowledge_base.application.feed import (
     apply_feed_bookmark,
     apply_feed_filter,
-    apply_feed_pin,
     apply_feed_tag,
     apply_saved_feed_filter,
     feed_history_state,
@@ -316,6 +315,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return f"/static/{name}" if version is None else f"/static/{name}?v={version}"
 
     templates.env.globals["static_url"] = static_url
+    templates.env.filters["local_datetime"] = _local_datetime_value
 
     def run_import_job(lock: AccountLock, job_id: str, cancel_event: Event) -> None:
         store = cast(Repository, app.state.repository)
@@ -834,15 +834,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
-        limit = cast(Settings, request.app.state.settings).pin_limit_per_source
-        result = undo_feed_action(store, limit_per_source=limit)
-        if result == "conflict":
-            return feed_response(
-                request,
-                store,
-                notice="Нельзя отменить действие: закрепление превысит лимит.",
-                status_code=409,
-            )
+        result = undo_feed_action(store)
         if result == "stale":
             return feed_response(
                 request,
@@ -863,15 +855,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store: Repository = Depends(authenticated),
     ) -> Response:
         secure_form(request, csrf_token)
-        limit = cast(Settings, request.app.state.settings).pin_limit_per_source
-        result = redo_feed_action(store, limit_per_source=limit)
-        if result == "conflict":
-            return feed_response(
-                request,
-                store,
-                notice="Нельзя повторить действие: закрепление превысит лимит.",
-                status_code=409,
-            )
+        result = redo_feed_action(store)
         if result == "stale":
             return feed_response(
                 request,
@@ -890,28 +874,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message_id: int,
         request: Request,
         present: str | None = Form(None),
-        history_scope: str = Form(""),
-        return_to: str | None = Form(None),
-        csrf_token: str | None = Form(None),
-        store: Repository = Depends(authenticated),
-    ) -> Response:
-        secure_form(request, csrf_token)
-        target, from_collection = _validated_feed_action_context(
-            store, history_scope, return_to
-        )
-        if from_collection:
-            set_bookmark(store, source_id, message_id, present == "on")
-        else:
-            apply_feed_bookmark(store, source_id, message_id, present == "on")
-        return RedirectResponse(target, status_code=303)
-
-    @app.post("/posts/{source_id}/{message_id}/pin")
-    def pin_post(
-        source_id: str,
-        message_id: int,
-        request: Request,
         expires_at: str | None = Form(None),
-        present: str | None = Form(None),
         history_scope: str = Form(""),
         return_to: str | None = Form(None),
         csrf_token: str | None = Form(None),
@@ -921,43 +884,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target, from_collection = _validated_feed_action_context(
             store, history_scope, return_to
         )
+        selected = present == "on"
         try:
-            if present == "on":
-                expiration = parse_pin_expiration(expires_at)
-                limit = cast(Settings, request.app.state.settings).pin_limit_per_source
-                if from_collection:
-                    store.set_pin(
-                        source_id,
-                        message_id,
-                        expires_at=expiration,
-                        limit_per_source=limit,
-                    )
-                else:
-                    apply_feed_pin(
-                        store,
-                        source_id,
-                        message_id,
-                        present=True,
-                        expires_at=expiration,
-                        limit_per_source=limit,
-                    )
+            expiration = parse_pin_expiration(expires_at) if selected else None
+            if from_collection:
+                set_bookmark(
+                    store, source_id, message_id, selected, expires_at=expiration
+                )
             else:
-                if from_collection:
-                    store.remove_pin(source_id, message_id)
-                else:
-                    apply_feed_pin(
-                        store,
-                        source_id,
-                        message_id,
-                        present=False,
-                        expires_at=None,
-                        limit_per_source=cast(
-                            Settings, request.app.state.settings
-                        ).pin_limit_per_source,
-                    )
+                apply_feed_bookmark(
+                    store, source_id, message_id, selected, expires_at=expiration
+                )
         except ValueError:
             raise HTTPException(
-                status_code=400, detail="Unable to update the pin."
+                status_code=400, detail="Unable to update the favorite."
             ) from None
         return RedirectResponse(target, status_code=303)
 
@@ -2899,7 +2839,6 @@ def _feed_filter_values(query: PostQuery) -> dict[str, object]:
         "excluded_tags": ", ".join(query.excluded_tag_keys),
         "tag_count": query.tag_count or "",
         "bookmark_state": query.bookmark_state,
-        "pin_state": query.pin_state,
     }
 
 
@@ -2914,7 +2853,6 @@ def _feed_query_string(query: PostQuery) -> str:
         "to",
         "tag_count",
         "bookmark_state",
-        "pin_state",
     ):
         value = values[key]
         if isinstance(value, str) and value:

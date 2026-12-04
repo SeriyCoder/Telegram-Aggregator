@@ -307,7 +307,7 @@ def test_feed_groups_filters_and_keeps_tag_actions_in_one_closed_menu(
     for group, fields in (
         ("search", ("q", "tags", "excluded_tags")),
         ("sources", ("sources", "excluded_sources")),
-        ("secondary", ("from", "to", "tag_count", "bookmark_state", "pin_state")),
+        ("secondary", ("from", "to", "tag_count", "bookmark_state")),
     ):
         fieldset = re.search(
             rf'<fieldset class="feed-filter-{group}">(.*?)</fieldset>',
@@ -635,8 +635,10 @@ def test_feed_filter_panel_contains_saved_filters_and_both_closed_help_sections(
     assert {
         "Сохранённые фильтры: сохранить или загрузить комбинацию",
         "Как работают фильтры, теги и история?",
-        "Как работают закладки и закрепления?",
+        "Как работает избранное?",
     } <= closed
+    assert panel.find(".//*[@name='pin_state']") is None
+    assert "Закрепл" not in _text(panel)
 
 
 def _text(node: Element | None) -> str:
@@ -664,7 +666,7 @@ def test_udr2_filter_panel_is_titled_and_groups_conditions_saved_and_history(
     assert refinements is not None and "open" not in refinements.attrib
     assert _text(refinements.find("summary")).startswith(
         "Дополнительные условия (источники, иерархические теги, период, "
-        "покрытие тегами, закладки, закрепления)"
+        "покрытие тегами, избранное)"
     )
     assert query not in refinements.iter("input")
 
@@ -719,7 +721,7 @@ def test_udr2_permanent_rules_are_a_separate_section_outside_the_filter_panel(
     assert "сохранённ" in explanation and "фильтр" in explanation
 
 
-def test_udr2_bookmark_and_pin_controls_say_what_they_do(
+def test_udr2_favorite_controls_say_what_they_do(
     feed_client: TestClient,
 ) -> None:
     token = csrf_token(feed_client.get("/").text)
@@ -739,12 +741,15 @@ def test_udr2_bookmark_and_pin_controls_say_what_they_do(
         button = form.find(".//button")
         assert button is not None
         names.add((form.get("action"), button.get("aria-label")))
-        pin = card.find(".//details[@class='feed-pin']")
-        if pin is not None:
-            assert _text(pin.find("summary")) == "Закрепить на срок"
+        assert card.find(".//details[@class='feed-pin']") is None
+        assert not any(f.get("action", "").endswith("/pin") for f in card.iter("form"))
+        expiry = card.find(".//details[@class='feed-favorite-expiry']")
+        assert expiry is not None
+        assert _text(expiry.find("summary")).startswith("Срок избранного")
     assert ("/posts/1001/1/bookmark", "Убрать из избранного") in names
     assert {label for _, label in names} == {"В избранное", "Убрать из избранного"}
     assert "поднимает" not in page.text
+    assert "Закрепить" not in page.text
 
 
 def test_feed_source_choices_keep_title_id_and_selection_without_repeated_prefix(
@@ -765,39 +770,46 @@ def test_feed_source_choices_keep_title_id_and_selection_without_repeated_prefix
             assert not label.startswith("Источник:")
 
 
-def test_feed_card_keeps_pin_actions_inside_closed_keyboard_disclosure(
+def test_feed_card_keeps_favorite_expiry_inside_closed_keyboard_disclosure(
     feed_client: TestClient,
 ) -> None:
-    pin_path = "/posts/1001/1/pin"
-    setup_pin = feed_client.post(
-        pin_path,
-        data={"present": "on", "csrf_token": csrf_token(feed_client.get("/").text)},
+    favorite_path = "/posts/1001/1/bookmark"
+    setup_favorite = feed_client.post(
+        favorite_path,
+        data={
+            "present": "on",
+            "expires_at": "2099-01-01T10:00",
+            "csrf_token": csrf_token(feed_client.get("/").text),
+        },
         headers={"Origin": "http://127.0.0.1:8765"},
     )
-    assert setup_pin.status_code == 303
+    assert setup_favorite.status_code == 303
     page = feed_client.get("/")
     assert page.status_code == 200
     cards = _FeedMarkup(page.text).root.findall(".//article")
     states = set()
     for card in cards:
-        forms = [f for f in card.iter("form") if f.get("action", "").endswith("/pin")]
+        disclosure = card.find(".//details[@class='feed-favorite-expiry']")
+        assert disclosure is not None and "open" not in disclosure.attrib
+        summary = _text(disclosure.find("summary"))
+        forms = [
+            f
+            for f in disclosure.iter("form")
+            if f.get("action", "").endswith("/bookmark")
+        ]
         assert len(forms) == 1
         form = forms[0]
-        pinned = form.get("action") == pin_path
-        states.add(pinned)
+        favorite = form.get("action") == favorite_path
+        states.add(favorite)
+        assert ("2099" in summary) is favorite
         assert form.get("method", "").lower() == "post"
         token = form.find(".//input[@name='csrf_token']")
         assert token is not None and bool(token.get("value"))
+        present = form.find(".//*[@name='present']")
+        assert present is not None and present.get("value") == "on"
         expiry = form.find(".//input[@name='expires_at'][@type='datetime-local']")
         assert expiry is not None and "required" not in expiry.attrib
-        actions = {b.get("value") for b in form.findall(".//button[@name='present']")}
-        assert actions == ({"on", "off"} if pinned else {"on"})
-        assert any(
-            "open" not in details.attrib and form in details.iter("form")
-            for details in card.iter("details")
-            for summary in details.findall("summary")[:1]
-            if "".join(summary.itertext()).strip()
-        ), "Pin controls must be inside a named disclosure that is initially closed"
+        assert form.find(".//button") is not None
     assert states == {False, True}
 
 

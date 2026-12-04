@@ -21,7 +21,7 @@
 </section>
 <details class="help-panel compact-help">
   <summary>Что меняют действия на этой странице?</summary>
-  <p>Поиск ниже временно сужает показанный снимок и не меняет его. «Обновить состав» заново применяет сохранённые критерии. Теги здесь действуют только внутри этого сборника; закладки остаются глобальными. Закрепления отдельны, имеют лимит на источник и могут истекать. Дочерние сборники ограничены текущим составом родителя.</p>
+  <p>Поиск ниже временно сужает показанный снимок и не меняет его. «Обновить состав» заново применяет сохранённые критерии. Теги здесь действуют только внутри этого сборника; избранное остаётся глобальным и может иметь необязательный срок. Дочерние сборники ограничены текущим составом родителя.</p>
 </details>
 <section class="panel collection-manage">
   <h2>Настройки</h2>
@@ -67,18 +67,11 @@
   <label>Теги сборника
     <input name="collection_tags" value="{{ filters.get('collection_tags', '') }}" placeholder="важное">
   </label>
-  <label>Закладки
+  <label>Избранное
     <select name="bookmark_state">
       <option value="all" {% if filters.get('bookmark_state', 'all') == 'all' %}selected{% endif %}>Все</option>
       <option value="bookmarked" {% if filters.get('bookmark_state') == 'bookmarked' %}selected{% endif %}>Избранные</option>
       <option value="not_bookmarked" {% if filters.get('bookmark_state') == 'not_bookmarked' %}selected{% endif %}>Не избранные</option>
-    </select>
-  </label>
-  <label>Закрепления
-    <select name="pin_state">
-      <option value="all" {% if filters.get('pin_state', 'all') == 'all' %}selected{% endif %}>Все</option>
-      <option value="pinned" {% if filters.get('pin_state') == 'pinned' %}selected{% endif %}>Закреплённые</option>
-      <option value="not_pinned" {% if filters.get('pin_state') == 'not_pinned' %}selected{% endif %}>Без закрепления</option>
     </select>
   </label>
   <button type="submit">Найти в снимке</button>
@@ -101,24 +94,19 @@
         </button>
       </form>
     </header>
-    <form class="pin-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/pin">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="history_scope" value="collection">
-      <input type="hidden" name="return_to" value="/collections/{{ collection.id }}">
-      {% if not record.pinned %}
-      <label>Закрепить до (необязательно)
-        <input type="datetime-local" name="expires_at">
-      </label>
-      <button type="submit" name="present" value="on">Закрепить</button>
-      {% else %}
-      <span class="muted">Закреплено</span>
-      <label>Изменить срок (пусто — бессрочно)
-        <input type="datetime-local" name="expires_at">
-      </label>
-      <button type="submit" name="present" value="on">Обновить срок</button>
-      <button class="secondary" type="submit" name="present" value="off">Снять</button>
-      {% endif %}
-    </form>
+    <details class="feed-favorite-expiry">
+      <summary>Срок избранного{% if record.bookmark_expires_at %}: до {{ record.bookmark_expires_at | local_datetime | replace('T', ' ') }}{% elif record.bookmarked %}: бессрочно{% endif %}</summary>
+      <form class="favorite-expiry-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/bookmark">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="history_scope" value="collection">
+        <input type="hidden" name="return_to" value="/collections/{{ collection.id }}">
+        <input type="hidden" name="present" value="on">
+        <label>Избранное до (пусто — бессрочно)
+          <input type="datetime-local" name="expires_at" value="{{ record.bookmark_expires_at | local_datetime }}">
+        </label>
+        <button type="submit">{{ 'Сохранить срок' if record.bookmarked else 'В избранное со сроком' }}</button>
+      </form>
+    </details>
     <div class="post-text">{{ record.post.text }}</div>
     <footer>
       <div class="tag-list">

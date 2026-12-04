@@ -191,7 +191,14 @@ class KnowledgeStore(Protocol):
         self, source_id: str, message_id: int, tag_id: int, present: bool
     ) -> None: ...
 
-    def set_bookmark(self, source_id: str, message_id: int, present: bool) -> None: ...
+    def set_bookmark(
+        self,
+        source_id: str,
+        message_id: int,
+        present: bool,
+        *,
+        expires_at: str | None = None,
+    ) -> None: ...
 
     def query_posts(self, query: PostQuery) -> PostPage: ...
 
@@ -250,17 +257,12 @@ class FeedWorkspaceStore(Protocol):
     def feed_history_state(self) -> FeedHistoryState: ...
 
     def apply_feed_bookmark(
-        self, source_id: str, message_id: int, present: bool
-    ) -> bool: ...
-
-    def apply_feed_pin(
         self,
         source_id: str,
         message_id: int,
-        *,
         present: bool,
-        expires_at: str | None,
-        limit_per_source: int,
+        *,
+        expires_at: str | None = None,
     ) -> bool: ...
 
     def apply_feed_tag(
@@ -269,9 +271,9 @@ class FeedWorkspaceStore(Protocol):
 
     def remove_feed_tag(self, source_id: str, message_id: int, tag_id: int) -> bool: ...
 
-    def undo_feed_action(self, *, limit_per_source: int) -> str: ...
+    def undo_feed_action(self) -> str: ...
 
-    def redo_feed_action(self, *, limit_per_source: int) -> str: ...
+    def redo_feed_action(self) -> str: ...
 
 
 class CollectionStore(Protocol):
@@ -308,18 +310,6 @@ class CollectionStore(Protocol):
         name: str,
         present: bool,
     ) -> None: ...
-
-    def set_pin(
-        self,
-        source_id: str,
-        message_id: int,
-        *,
-        expires_at: str | None,
-        limit_per_source: int,
-        now: str | None = None,
-    ) -> None: ...
-
-    def remove_pin(self, source_id: str, message_id: int) -> None: ...
 
 
 class TaggingStore(Protocol):

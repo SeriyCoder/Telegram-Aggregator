@@ -14,7 +14,6 @@ def parse_post_query(values: Mapping[str, FormValue]) -> PostQuery:
     raw_excluded_sources = _form_values(values, "excluded_sources")
     raw_collection_tags = _form_value(values, "collection_tags")
     bookmark_state = _bookmark_state(values)
-    pin_state = _pin_state(values)
     return validate_query(
         PostQuery(
             text=_form_value(values, "q") or None,
@@ -41,7 +40,6 @@ def parse_post_query(values: Mapping[str, FormValue]) -> PostQuery:
             ),
             excluded_source_ids=raw_excluded_sources,
             bookmark_state=bookmark_state,
-            pin_state=pin_state,
         )
     )
 
@@ -131,14 +129,3 @@ def _bookmark_state(
     if state in {"bookmarked", "not_bookmarked"}:
         return cast(Literal["bookmarked", "not_bookmarked"], state)
     raise ValueError("The bookmark filter is invalid.")
-
-
-def _pin_state(
-    values: Mapping[str, FormValue],
-) -> Literal["all", "pinned", "not_pinned"]:
-    state = _form_value(values, "pin_state")
-    if state in {"", "all"}:
-        return "all"
-    if state in {"pinned", "not_pinned"}:
-        return cast(Literal["pinned", "not_pinned"], state)
-    raise ValueError("The pin filter is invalid.")

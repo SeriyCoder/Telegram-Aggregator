@@ -111,8 +111,6 @@ def validate_query(query: PostQuery) -> PostQuery:
         raise ValueError("The tag coverage filter is invalid.")
     if query.bookmark_state not in {"all", "bookmarked", "not_bookmarked"}:
         raise ValueError("The bookmark filter is invalid.")
-    if query.pin_state not in {"all", "pinned", "not_pinned"}:
-        raise ValueError("The pin filter is invalid.")
 
     def normalized_keys(raw_keys: tuple[str, ...]) -> tuple[str, ...]:
         keys: list[str] = []
@@ -137,7 +135,6 @@ def validate_query(query: PostQuery) -> PostQuery:
         cursor=query.cursor,
         source_ids=tuple(source_ids),
         bookmark_state=query.bookmark_state,
-        pin_state=query.pin_state,
         collection_tag_keys=normalized_keys(query.collection_tag_keys),
         excluded_tag_keys=normalized_keys(query.excluded_tag_keys),
         excluded_source_ids=tuple(excluded_source_ids),

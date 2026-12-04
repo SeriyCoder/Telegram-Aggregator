@@ -286,7 +286,6 @@ class SourceDeletionSummary:
     post_count: int
     tag_assignment_count: int
     bookmark_count: int
-    pin_count: int
     collection_item_count: int
     import_count: int
 
@@ -473,7 +472,6 @@ class PostQuery:
     cursor: str | None = None
     source_ids: tuple[str, ...] = ()
     bookmark_state: Literal["all", "bookmarked", "not_bookmarked"] = "all"
-    pin_state: Literal["all", "pinned", "not_pinned"] = "all"
     collection_tag_keys: tuple[str, ...] = ()
     excluded_tag_keys: tuple[str, ...] = ()
     excluded_source_ids: tuple[str, ...] = ()
@@ -514,14 +512,6 @@ class SavedCollection:
 
 
 @dataclass(frozen=True, slots=True)
-class Pin:
-    source_id: str
-    message_id: int
-    expires_at: str | None
-    created_at: str
-
-
-@dataclass(frozen=True, slots=True)
 class PostRecord:
     source_id: str
     source_title: str
@@ -531,7 +521,7 @@ class PostRecord:
     bookmarked: bool = False
     tag_origins: tuple[EffectiveTag, ...] = ()
     blocked_hashtags: tuple[str, ...] = ()
-    pinned: bool = False
+    bookmark_expires_at: str | None = None
     collection_tags: tuple[str, ...] = ()
     system_source_tag: SystemSourceTag | None = None
 

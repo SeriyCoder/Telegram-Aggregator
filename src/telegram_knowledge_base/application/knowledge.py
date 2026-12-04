@@ -80,10 +80,15 @@ def set_manual_tag(
 
 
 def set_bookmark(
-    store: KnowledgeStore, source_id: str, message_id: int, present: bool
+    store: KnowledgeStore,
+    source_id: str,
+    message_id: int,
+    present: bool,
+    *,
+    expires_at: str | None = None,
 ) -> None:
     _source_and_message(source_id, message_id)
-    store.set_bookmark(source_id, message_id, present)
+    store.set_bookmark(source_id, message_id, present, expires_at=expires_at)
 
 
 def ensure_tag(store: KnowledgeStore, name: str, color: str | None = None) -> Tag:

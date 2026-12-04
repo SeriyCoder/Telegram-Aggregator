@@ -43,3 +43,4 @@
 | 2026-12-04 | UDR-13 | Стабильная навигация и статус проверки | `doc/work/archive/phase-1/UDR-13-memo.md`, `UDR-13-test-plan.md` |
 | 2026-12-04 | UDR2-01 (UDR2-02–06) | Поиск по подстроке и панель фильтрации ленты | `doc/work/archive/phase-1/UDR2-01-memo.md`, `UDR2-01-test-plan.md` |
 | 2026-12-04 | UI-01 | Обновлённые CSS/JS после перезапуска GUI | `doc/work/archive/phase-1/UI-01-memo.md`, `UI-01-test-plan.md` |
+| 2026-12-04 | FUTURE-29 | Единое «Избранное» с необязательным сроком | `doc/work/archive/phase-1/FUTURE-29-memo.md`, `FUTURE-29-test-plan.md` |

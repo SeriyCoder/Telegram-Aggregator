@@ -37,7 +37,6 @@ from telegram_knowledge_base.domain.models import (
     KnowledgeJobMode,
     KnowledgeJobState,
     KnowledgeJobStatus,
-    Pin,
     Post,
     PostPage,
     PostQuery,
@@ -191,7 +190,6 @@ class Repository:
                 "WHERE tag_assignments.source_id = sources.id), "
                 "(SELECT COUNT(*) FROM bookmarks "
                 "WHERE bookmarks.source_id = sources.id), "
-                "(SELECT COUNT(*) FROM pins WHERE pins.source_id = sources.id), "
                 "(SELECT COUNT(*) FROM saved_collection_items "
                 "WHERE saved_collection_items.source_id = sources.id), "
                 "(SELECT COUNT(*) FROM export_imports "
@@ -209,9 +207,8 @@ class Repository:
                 post_count=int(by_source[source_id][2]),
                 tag_assignment_count=int(by_source[source_id][3]),
                 bookmark_count=int(by_source[source_id][4]),
-                pin_count=int(by_source[source_id][5]),
-                collection_item_count=int(by_source[source_id][6]),
-                import_count=int(by_source[source_id][7]),
+                collection_item_count=int(by_source[source_id][5]),
+                import_count=int(by_source[source_id][6]),
             )
             for source_id in selected_ids
         )
@@ -1707,26 +1704,21 @@ class Repository:
                     (post_id, message_id, tag_id),
                 )
 
-    def set_bookmark(self, source_id: str, message_id: int, present: bool) -> None:
+    def set_bookmark(
+        self,
+        source_id: str,
+        message_id: int,
+        present: bool,
+        *,
+        expires_at: str | None = None,
+    ) -> None:
+        now = _utc_now()
+        state = _favorite_request(present, expires_at, now)
         with self._connection() as connection, connection:
             post_id = self._post_source_key(connection, source_id, message_id)
             if post_id is None:
                 raise ValueError("The selected post does not exist.")
-            if present:
-                connection.execute(
-                    "INSERT OR IGNORE INTO bookmarks "
-                    "(source_id, message_id, created_at) VALUES (?, ?, ?)",
-                    (
-                        post_id,
-                        message_id,
-                        datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    ),
-                )
-            else:
-                connection.execute(
-                    "DELETE FROM bookmarks WHERE source_id = ? AND message_id = ?",
-                    (post_id, message_id),
-                )
+            self._write_favorite_state(connection, post_id, message_id, state, now)
 
     def get_last_feed_filter(self) -> PostQuery:
         with self._connection() as connection:
@@ -1856,100 +1848,27 @@ class Repository:
         return FeedHistoryState(bool(undo), bool(redo))
 
     def apply_feed_bookmark(
-        self, source_id: str, message_id: int, present: bool
+        self,
+        source_id: str,
+        message_id: int,
+        present: bool,
+        *,
+        expires_at: str | None = None,
     ) -> bool:
+        now = _utc_now()
+        after = _favorite_request(present, expires_at, now)
         with self._connection() as connection, connection:
             post_id = self._post_source_key(connection, source_id, message_id)
             if post_id is None:
                 raise ValueError("The selected post does not exist.")
-            before = (
-                connection.execute(
-                    "SELECT 1 FROM bookmarks WHERE source_id = ? AND message_id = ?",
-                    (post_id, message_id),
-                ).fetchone()
-                is not None
-            )
-            after = bool(present)
+            before = self._favorite_state(connection, post_id, message_id, now)
             if before == after:
                 return False
-            if after:
-                connection.execute(
-                    "INSERT INTO bookmarks (source_id, message_id, created_at) "
-                    "VALUES (?, ?, ?)",
-                    (post_id, message_id, _utc_now()),
-                )
-            else:
-                connection.execute(
-                    "DELETE FROM bookmarks WHERE source_id = ? AND message_id = ?",
-                    (post_id, message_id),
-                )
+            self._write_favorite_state(connection, post_id, message_id, after, now)
             self._record_feed_action(
                 connection,
                 {
                     "kind": "bookmark",
-                    "source_id": source_id,
-                    "message_id": message_id,
-                    "before": {"present": before},
-                    "after": {"present": after},
-                },
-            )
-            return True
-
-    def apply_feed_pin(
-        self,
-        source_id: str,
-        message_id: int,
-        *,
-        present: bool,
-        expires_at: str | None,
-        limit_per_source: int,
-    ) -> bool:
-        if not 1 <= limit_per_source <= 500:
-            raise ValueError("The pin limit is invalid.")
-        now = _utc_now()
-        expiry = (
-            _normalize_utc_timestamp(expires_at) if expires_at is not None else None
-        )
-        with self._connection() as connection, connection:
-            source_db_id = self._post_source_key(connection, source_id, message_id)
-            if source_db_id is None:
-                raise ValueError("The selected post does not exist.")
-            before = self._feed_pin_state(connection, source_db_id, message_id, now)
-            after = {
-                "present": bool(present),
-                "expires_at": expiry if present else None,
-            }
-            if before == after:
-                return False
-            if present:
-                active_count = int(
-                    connection.execute(
-                        "SELECT COUNT(*) FROM pins WHERE source_id = ? "
-                        "AND (expires_at IS NULL OR expires_at > ?) "
-                        "AND message_id != ?",
-                        (source_db_id, now, message_id),
-                    ).fetchone()[0]
-                )
-                if expiry is not None and expiry <= now:
-                    raise ValueError("The pin expiration must be in the future.")
-                if active_count >= limit_per_source:
-                    raise ValueError("The pin limit for this source has been reached.")
-                connection.execute(
-                    "INSERT INTO pins (source_id, message_id, expires_at, created_at) "
-                    "VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT (source_id, message_id) DO UPDATE SET "
-                    "expires_at = excluded.expires_at",
-                    (source_db_id, message_id, expiry, now),
-                )
-            else:
-                connection.execute(
-                    "DELETE FROM pins WHERE source_id = ? AND message_id = ?",
-                    (source_db_id, message_id),
-                )
-            self._record_feed_action(
-                connection,
-                {
-                    "kind": "pin",
                     "source_id": source_id,
                     "message_id": message_id,
                     "before": before,
@@ -2035,11 +1954,11 @@ class Repository:
                 connection, source_db_id, message_id, tag_id, state
             )
 
-    def undo_feed_action(self, *, limit_per_source: int = 500) -> str:
-        return self._move_feed_history(undo=True, limit_per_source=limit_per_source)
+    def undo_feed_action(self) -> str:
+        return self._move_feed_history(undo=True)
 
-    def redo_feed_action(self, *, limit_per_source: int = 500) -> str:
-        return self._move_feed_history(undo=False, limit_per_source=limit_per_source)
+    def redo_feed_action(self) -> str:
+        return self._move_feed_history(undo=False)
 
     def create_collection(
         self, name: str, criteria: PostQuery, parent_id: int | None = None
@@ -2256,67 +2175,6 @@ class Repository:
             ).fetchall()
         return tuple(str(row[0]) for row in rows)
 
-    def set_pin(
-        self,
-        source_id: str,
-        message_id: int,
-        *,
-        expires_at: str | None,
-        limit_per_source: int,
-        now: str | None = None,
-    ) -> None:
-        if not 1 <= limit_per_source <= 500:
-            raise ValueError("The pin limit is invalid.")
-        current_time = _normalize_utc_timestamp(now or _utc_now())
-        expiry = (
-            _normalize_utc_timestamp(expires_at) if expires_at is not None else None
-        )
-        with self._connection() as connection, connection:
-            source_db_id = self._post_source_key(connection, source_id, message_id)
-            if source_db_id is None:
-                raise ValueError("The selected post does not exist.")
-            active_count = int(
-                connection.execute(
-                    "SELECT COUNT(*) FROM pins WHERE source_id = ? "
-                    "AND (expires_at IS NULL OR expires_at > ?) "
-                    "AND message_id != ?",
-                    (source_db_id, current_time, message_id),
-                ).fetchone()[0]
-            )
-            requested_pin_is_active = expiry is None or expiry > current_time
-            if requested_pin_is_active and active_count >= limit_per_source:
-                raise ValueError("The pin limit for this source has been reached.")
-            connection.execute(
-                "INSERT INTO pins (source_id, message_id, expires_at, created_at) "
-                "VALUES (?, ?, ?, ?) "
-                "ON CONFLICT (source_id, message_id) DO UPDATE SET "
-                "expires_at = excluded.expires_at",
-                (source_db_id, message_id, expiry, current_time),
-            )
-
-    def remove_pin(self, source_id: str, message_id: int) -> None:
-        with self._connection() as connection, connection:
-            source = connection.execute(
-                "SELECT id FROM sources WHERE telegram_id = ?", (source_id,)
-            ).fetchone()
-            if source is not None:
-                connection.execute(
-                    "DELETE FROM pins WHERE source_id = ? AND message_id = ?",
-                    (int(source[0]), message_id),
-                )
-
-    def list_pins(self, *, now: str | None = None) -> list[Pin]:
-        current_time = _normalize_utc_timestamp(now or _utc_now())
-        with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT sources.telegram_id, pins.message_id, pins.expires_at, "
-                "pins.created_at FROM pins JOIN sources ON sources.id = pins.source_id "
-                "WHERE pins.expires_at IS NULL OR pins.expires_at > ? "
-                "ORDER BY sources.telegram_id, pins.message_id",
-                (current_time,),
-            ).fetchall()
-        return [Pin(str(row[0]), int(row[1]), row[2], str(row[3])) for row in rows]
-
     def query_posts(
         self,
         query: PostQuery,
@@ -2398,15 +2256,12 @@ class Repository:
         sql = (
             f"{cte}SELECT posts.rowid, posts.source_id, sources.telegram_id, "
             "sources.title, posts.message_id, posts.text, posts.published_at, "
-            "EXISTS (SELECT 1 FROM bookmarks "
-            "WHERE bookmarks.source_id = posts.source_id "
-            "AND bookmarks.message_id = posts.message_id), "
-            "CASE WHEN pins.source_id IS NOT NULL AND "
-            "(pins.expires_at IS NULL OR pins.expires_at > ?) "
-            "THEN 1 ELSE 0 END, pins.expires_at "
+            "CASE WHEN bookmarks.source_id IS NOT NULL AND "
+            "(bookmarks.expires_at IS NULL OR bookmarks.expires_at > ?) "
+            "THEN 1 ELSE 0 END, bookmarks.expires_at "
             "FROM posts JOIN sources ON sources.id = posts.source_id "
-            "LEFT JOIN pins ON pins.source_id = posts.source_id "
-            "AND pins.message_id = posts.message_id"
+            "LEFT JOIN bookmarks ON bookmarks.source_id = posts.source_id "
+            "AND bookmarks.message_id = posts.message_id"
             f"{membership_join}{where}"
         )
         parameters: list[object] = []
@@ -2520,8 +2375,7 @@ class Repository:
                 text,
                 published,
                 marked,
-                pinned,
-                pin_expiration,
+                favorite_expiration,
             ) = row
             folded_text = text.casefold()
             if include_phrases and not any(
@@ -2585,11 +2439,6 @@ class Repository:
                 continue
             if query.bookmark_state == "not_bookmarked" and marked:
                 continue
-            active_pin = bool(pinned)
-            if query.pin_state == "pinned" and not active_pin:
-                continue
-            if query.pin_state == "not_pinned" and active_pin:
-                continue
             records.append(
                 PostRecord(
                     telegram_id,
@@ -2600,7 +2449,9 @@ class Repository:
                     bool(marked),
                     tuple(effective_tags),
                     tuple(sorted(blocked_hashtags.get((source_db_id, message_id), ()))),
-                    active_pin,
+                    str(favorite_expiration)
+                    if marked and favorite_expiration is not None
+                    else None,
                     tuple(
                         name
                         for _, name in sorted(
@@ -3857,9 +3708,7 @@ class Repository:
             (_serialize_feed_stack(undo),),
         )
 
-    def _move_feed_history(self, *, undo: bool, limit_per_source: int) -> str:
-        if not 1 <= limit_per_source <= 500:
-            raise ValueError("The pin limit is invalid.")
+    def _move_feed_history(self, *, undo: bool) -> str:
         with self._connection() as connection, connection:
             undo_stack, redo_stack = self._read_feed_stacks(connection)
             source_stack = undo_stack if undo else redo_stack
@@ -3869,11 +3718,7 @@ class Repository:
             action = source_stack[-1]
             expected = action["after"] if undo else action["before"]
             desired = action["before"] if undo else action["after"]
-            outcome = self._restore_feed_action(
-                connection, action, expected, desired, limit_per_source
-            )
-            if outcome == "conflict":
-                return outcome
+            outcome = self._restore_feed_action(connection, action, expected, desired)
             source_stack.pop()
             if outcome == "applied":
                 destination_stack.append(action)
@@ -3887,7 +3732,6 @@ class Repository:
         action: dict[str, object],
         expected: object,
         desired: object,
-        limit_per_source: int,
     ) -> str:
         kind = action.get("kind")
         if kind == "filter":
@@ -3923,64 +3767,24 @@ class Repository:
         if source_db_id is None:
             return "stale"
 
-        if kind == "bookmark":
-            current_bookmark = {
-                "present": connection.execute(
-                    "SELECT 1 FROM bookmarks WHERE source_id = ? AND message_id = ?",
-                    (source_db_id, message_id),
-                ).fetchone()
-                is not None
-            }
-            if current_bookmark != expected:
-                return "stale"
-            if desired.get("present") is True:
-                connection.execute(
-                    "INSERT INTO bookmarks (source_id, message_id, created_at) "
-                    "VALUES (?, ?, ?)",
-                    (source_db_id, message_id, _utc_now()),
-                )
-            else:
-                connection.execute(
-                    "DELETE FROM bookmarks WHERE source_id = ? AND message_id = ?",
-                    (source_db_id, message_id),
-                )
-            return "applied"
-
-        if kind == "pin":
+        if kind in {"bookmark", "pin"}:
             now = _utc_now()
-            current_pin = self._feed_pin_state(
+            current_favorite = self._favorite_state(
                 connection, source_db_id, message_id, now
             )
-            if current_pin != expected:
+            if current_favorite != _favorite_history_state(expected):
                 return "stale"
-            if desired.get("present") is True:
-                expiry = desired.get("expires_at")
-                if expiry is not None and (
-                    not isinstance(expiry, str) or expiry <= now
-                ):
-                    return "stale"
-                active_count = int(
-                    connection.execute(
-                        "SELECT COUNT(*) FROM pins WHERE source_id = ? "
-                        "AND (expires_at IS NULL OR expires_at > ?) "
-                        "AND message_id != ?",
-                        (source_db_id, now, message_id),
-                    ).fetchone()[0]
-                )
-                if active_count >= limit_per_source:
-                    return "conflict"
-                connection.execute(
-                    "INSERT INTO pins (source_id, message_id, expires_at, created_at) "
-                    "VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT (source_id, message_id) DO UPDATE SET "
-                    "expires_at = excluded.expires_at",
-                    (source_db_id, message_id, expiry, now),
-                )
-            else:
-                connection.execute(
-                    "DELETE FROM pins WHERE source_id = ? AND message_id = ?",
-                    (source_db_id, message_id),
-                )
+            target = _favorite_history_state(desired)
+            target_expiry = target["expires_at"]
+            if (
+                target["present"]
+                and isinstance(target_expiry, str)
+                and target_expiry <= now
+            ):
+                return "stale"
+            self._write_favorite_state(
+                connection, source_db_id, message_id, target, now
+            )
             return "applied"
 
         if kind == "tag":
@@ -4030,16 +3834,38 @@ class Repository:
         )
 
     @staticmethod
-    def _feed_pin_state(
+    def _favorite_state(
         connection: sqlite3.Connection, source_id: int, message_id: int, now: str
     ) -> dict[str, object]:
         row = connection.execute(
-            "SELECT expires_at FROM pins WHERE source_id = ? AND message_id = ?",
+            "SELECT expires_at FROM bookmarks WHERE source_id = ? AND message_id = ?",
             (source_id, message_id),
         ).fetchone()
         if row is None or (row[0] is not None and str(row[0]) <= now):
             return {"present": False, "expires_at": None}
         return {"present": True, "expires_at": row[0]}
+
+    @staticmethod
+    def _write_favorite_state(
+        connection: sqlite3.Connection,
+        source_id: int,
+        message_id: int,
+        state: dict[str, object],
+        now: str,
+    ) -> None:
+        if state["present"]:
+            connection.execute(
+                "INSERT INTO bookmarks (source_id, message_id, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (source_id, message_id) DO UPDATE SET "
+                "expires_at = excluded.expires_at",
+                (source_id, message_id, now, state["expires_at"]),
+            )
+        else:
+            connection.execute(
+                "DELETE FROM bookmarks WHERE source_id = ? AND message_id = ?",
+                (source_id, message_id),
+            )
 
     @staticmethod
     def _feed_tag_state(
@@ -4495,6 +4321,10 @@ def _query_from_mapping(value: dict[str, object]) -> PostQuery:
         "not_pinned",
     }:
         raise sqlite3.DatabaseError("A saved feed filter is invalid.")
+    if raw_bookmark_state == "all" and raw_pin_state == "pinned":
+        raw_bookmark_state = "bookmarked"
+    elif raw_bookmark_state == "all" and raw_pin_state == "not_pinned":
+        raw_bookmark_state = "not_bookmarked"
     bookmarked_only = data.get("bookmarked_only", False)
     if not isinstance(bookmarked_only, bool):
         raise sqlite3.DatabaseError("A saved feed filter is invalid.")
@@ -4516,7 +4346,6 @@ def _query_from_mapping(value: dict[str, object]) -> PostQuery:
             bookmark_state=cast(
                 Literal["all", "bookmarked", "not_bookmarked"], raw_bookmark_state
             ),
-            pin_state=cast(Literal["all", "pinned", "not_pinned"], raw_pin_state),
             collection_tag_keys=string_tuple("collection_tag_keys"),
             excluded_tag_keys=string_tuple("excluded_tag_keys"),
             excluded_source_ids=string_tuple("excluded_source_ids"),
@@ -4536,6 +4365,29 @@ def _deserialize_query(value: str) -> PostQuery:
 
 def _serialize_feed_stack(stack: list[dict[str, object]]) -> str:
     return json.dumps(stack, ensure_ascii=False, separators=(",", ":"))
+
+
+def _favorite_request(
+    present: bool, expires_at: str | None, now: str
+) -> dict[str, object]:
+    if not present:
+        return {"present": False, "expires_at": None}
+    expiry = _normalize_utc_timestamp(expires_at) if expires_at is not None else None
+    if expiry is not None and expiry <= now:
+        raise ValueError("The favorite expiration must be in the future.")
+    return {"present": True, "expires_at": expiry}
+
+
+def _favorite_history_state(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise sqlite3.DatabaseError("The feed history entry is invalid.")
+    present = value.get("present")
+    expiry = value.get("expires_at")
+    if not isinstance(present, bool) or (
+        expiry is not None and not isinstance(expiry, str)
+    ):
+        raise sqlite3.DatabaseError("The feed history entry is invalid.")
+    return {"present": present, "expires_at": expiry if present else None}
 
 
 def _decode_feed_stacks(
@@ -4575,6 +4427,12 @@ def _saved_collection(row: tuple[object, ...]) -> SavedCollection:
         ):
             if isinstance(data.get(field), list):
                 data[field] = tuple(data[field])
+        legacy_pin_state = data.pop("pin_state", "all")
+        if data.get("bookmark_state", "all") == "all":
+            if legacy_pin_state == "pinned":
+                data["bookmark_state"] = "bookmarked"
+            elif legacy_pin_state == "not_pinned":
+                data["bookmark_state"] = "not_bookmarked"
         criteria = validate_query(PostQuery(**data))
     except (TypeError, ValueError, json.JSONDecodeError):
         raise sqlite3.DatabaseError(

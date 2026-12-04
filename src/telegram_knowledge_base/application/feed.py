@@ -29,26 +29,15 @@ def feed_history_state(store: FeedWorkspaceStore) -> FeedHistoryState:
 
 
 def apply_feed_bookmark(
-    store: FeedWorkspaceStore, source_id: str, message_id: int, present: bool
-) -> bool:
-    return store.apply_feed_bookmark(source_id, message_id, present)
-
-
-def apply_feed_pin(
     store: FeedWorkspaceStore,
     source_id: str,
     message_id: int,
-    *,
     present: bool,
-    expires_at: str | None,
-    limit_per_source: int,
+    *,
+    expires_at: str | None = None,
 ) -> bool:
-    return store.apply_feed_pin(
-        source_id,
-        message_id,
-        present=present,
-        expires_at=expires_at,
-        limit_per_source=limit_per_source,
+    return store.apply_feed_bookmark(
+        source_id, message_id, present, expires_at=expires_at
     )
 
 
@@ -69,9 +58,9 @@ def remove_feed_tag(
     return store.remove_feed_tag(source_id, message_id, tag_id)
 
 
-def undo_feed_action(store: FeedWorkspaceStore, *, limit_per_source: int) -> str:
-    return store.undo_feed_action(limit_per_source=limit_per_source)
+def undo_feed_action(store: FeedWorkspaceStore) -> str:
+    return store.undo_feed_action()
 
 
-def redo_feed_action(store: FeedWorkspaceStore, *, limit_per_source: int) -> str:
-    return store.redo_feed_action(limit_per_source=limit_per_source)
+def redo_feed_action(store: FeedWorkspaceStore) -> str:
+    return store.redo_feed_action()

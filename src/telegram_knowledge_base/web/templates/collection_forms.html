@@ -46,18 +46,11 @@
     <option value="3+" {% if criteria and criteria.tag_count == '3+' %}selected{% endif %}>3 и более</option>
   </select>
 </label>
-<label>Закладки
+<label>Избранное
   <select name="bookmark_state">
     <option value="all" {% if filters and filters.get('bookmark_state', 'all') == 'all' or not filters and (not criteria or criteria.bookmark_state == 'all') %}selected{% endif %}>Все</option>
     <option value="bookmarked" {% if filters and filters.get('bookmark_state') == 'bookmarked' or not filters and criteria and criteria.bookmark_state == 'bookmarked' %}selected{% endif %}>Избранные</option>
     <option value="not_bookmarked" {% if filters and filters.get('bookmark_state') == 'not_bookmarked' or not filters and criteria and criteria.bookmark_state == 'not_bookmarked' %}selected{% endif %}>Не избранные</option>
-  </select>
-</label>
-<label>Закрепления
-  <select name="pin_state">
-    <option value="all" {% if filters and filters.get('pin_state', 'all') == 'all' or not filters and (not criteria or criteria.pin_state == 'all') %}selected{% endif %}>Все</option>
-    <option value="pinned" {% if filters and filters.get('pin_state') == 'pinned' or not filters and criteria and criteria.pin_state == 'pinned' %}selected{% endif %}>Закреплённые</option>
-    <option value="not_pinned" {% if filters and filters.get('pin_state') == 'not_pinned' or not filters and criteria and criteria.pin_state == 'not_pinned' %}selected{% endif %}>Без закрепления</option>
   </select>
 </label>
 {% endmacro %}

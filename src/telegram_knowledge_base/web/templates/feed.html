@@ -38,11 +38,10 @@
     'иерархические теги' if selected_taxonomy_includes or selected_taxonomy_excludes else '',
     'период' if filters.get('from') or filters.get('to') else '',
     'покрытие тегами' if filters.get('tag_count') else '',
-    'закладки' if filters.get('bookmark_state', 'all') != 'all' else '',
-    'закрепления' if filters.get('pin_state', 'all') != 'all' else ''
+    'избранное' if filters.get('bookmark_state', 'all') != 'all' else ''
   ] | select | join(', ') %}
   <details class="feed-refinements">
-  <summary>Дополнительные условия (источники, иерархические теги, период, покрытие тегами, закладки, закрепления){% if active_groups %} <span class="feed-active-groups">Применено: {{ active_groups }}</span>{% endif %}</summary>
+  <summary>Дополнительные условия (источники, иерархические теги, период, покрытие тегами, избранное){% if active_groups %} <span class="feed-active-groups">Применено: {{ active_groups }}</span>{% endif %}</summary>
   <div class="feed-filter-pickers">
   <fieldset class="feed-filter-sources">
     <legend>Источники</legend>
@@ -96,18 +95,11 @@
       <option value="3+" {% if filters.get('tag_count') == '3+' %}selected{% endif %}>3 и более</option>
     </select>
   </label>
-  <label>Закладки
+  <label>Избранное
     <select name="bookmark_state">
       <option value="all" {% if filters.get('bookmark_state', 'all') == 'all' %}selected{% endif %}>Все</option>
       <option value="bookmarked" {% if filters.get('bookmark_state') == 'bookmarked' %}selected{% endif %}>Избранные</option>
       <option value="not_bookmarked" {% if filters.get('bookmark_state') == 'not_bookmarked' %}selected{% endif %}>Не избранные</option>
-    </select>
-  </label>
-  <label>Закрепления
-    <select name="pin_state">
-      <option value="all" {% if filters.get('pin_state', 'all') == 'all' %}selected{% endif %}>Все</option>
-      <option value="pinned" {% if filters.get('pin_state') == 'pinned' %}selected{% endif %}>Закреплённые</option>
-      <option value="not_pinned" {% if filters.get('pin_state') == 'not_pinned' %}selected{% endif %}>Без закрепления</option>
     </select>
   </label>
   </div>
@@ -159,12 +151,12 @@
   <p>Внутри каждого списка достаточно одного совпадения; включённые категории пересекаются. Исключённый тег или источник имеет приоритет. Системный чип «Источник: …» выбирает точный Telegram ID и не является пользовательским тегом.</p>
   {% if taxonomy_filter_choices %}<p>Иерархический выбор области или подраздела разворачивается в конечные теги. Несколько выборов внутри одного списка объединяются через OR; включение и исключение применяются независимо, исключение имеет приоритет.</p>{% endif %}
   <p>Сохранённый фильтр — живая комбинация критериев, а не снимок сборника и не постоянное правило. Крестик убирает пользовательский тег только с этого поста и подавляет его автоматические причины; явное добавление возвращает ручную отметку.</p>
-  <p>«Отменить» и «Повторить» меняют только три последних действия ленты: фильтры, избранное, закрепления и пользовательские теги. Действия в сборниках, постоянные правила, каталог и блокировки причин в историю не входят.</p>
+  <p>«Отменить» и «Повторить» меняют только три последних действия ленты: фильтры, избранное и пользовательские теги. Действия в сборниках, постоянные правила, каталог и блокировки причин в историю не входят.</p>
 </details>
 <details class="help-panel compact-help">
-  <summary>Как работают закладки и закрепления?</summary>
-  <p>«В избранное» (закладка) бессрочно отмечает публикацию во всём локальном архиве. Закрепление — такая же отметка, но со сроком и лимитом на каждый источник. Порядок ленты оно не меняет: публикации всегда идут по дате. Найти отмеченные можно в «Дополнительных условиях» через «Закладки» или «Закрепления».</p>
-  <p>Срок вводится по местному времени, пустое поле означает бессрочно. Истёкшие закрепления перестают отображаться.</p>
+  <summary>Как работает избранное?</summary>
+  <p>«В избранное» отмечает публикацию во всём локальном архиве. По умолчанию отметка бессрочная; в блоке «Срок избранного» можно задать дату, после которой публикация перестанет считаться избранной. Порядок ленты не меняется: публикации всегда идут по дате. Найти отмеченные можно в «Дополнительных условиях» через «Избранное».</p>
+  <p>Срок вводится по местному времени, пустое поле означает бессрочно. Повторное добавление истёкшей публикации снова делает её избранной.</p>
 </details>
 </div>
 <div class="feed-history" role="group" aria-labelledby="feed-history-title">
@@ -217,21 +209,17 @@
         </button>
       </form>
     </header>
-    <details class="feed-pin{% if record.pinned %} is-pinned{% endif %}">
-      <summary>{{ 'Закреплено — изменить срок' if record.pinned else 'Закрепить на срок' }}</summary>
-      <form class="pin-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/pin">
+    <details class="feed-favorite-expiry">
+      <summary>Срок избранного{% if record.bookmark_expires_at %}: до {{ record.bookmark_expires_at | local_datetime | replace('T', ' ') }}{% elif record.bookmarked %}: бессрочно{% endif %}</summary>
+      <form class="favorite-expiry-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/bookmark">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="history_scope" value="feed">
         <input type="hidden" name="return_to" value="/">
-        <label>{{ 'Изменить срок' if record.pinned else 'Закрепить до' }} (пусто — бессрочно)
-          <input type="datetime-local" name="expires_at">
+        <input type="hidden" name="present" value="on">
+        <label>Избранное до (пусто — бессрочно)
+          <input type="datetime-local" name="expires_at" value="{{ record.bookmark_expires_at | local_datetime }}">
         </label>
-        {% if record.pinned %}
-        <button type="submit" name="present" value="on">Обновить срок</button>
-        <button class="secondary" type="submit" name="present" value="off">Снять</button>
-        {% else %}
-        <button type="submit" name="present" value="on">Закрепить</button>
-        {% endif %}
+        <button type="submit">{{ 'Сохранить срок' if record.bookmarked else 'В избранное со сроком' }}</button>
       </form>
     </details>
     <div class="post-text">{{ record.post.text }}</div>

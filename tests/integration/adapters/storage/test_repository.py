@@ -157,7 +157,6 @@ def test_source_deletion_preview_reports_exact_impact_without_mutation(
     tag = repository.create_tag("Synthetic", "synthetic", None)
     repository.set_manual_tag("2001", 1, tag.id, True)
     repository.set_bookmark("2001", 1, True)
-    repository.set_pin("2001", 1, expires_at=None, limit_per_source=10)
     collection = repository.create_collection(
         "Two sources", PostQuery(source_ids=("2001", "2002"))
     )
@@ -172,7 +171,7 @@ def test_source_deletion_preview_reports_exact_impact_without_mutation(
     assert summaries["2001"].post_count == 1
     assert summaries["2001"].tag_assignment_count == 1
     assert summaries["2001"].bookmark_count == 1
-    assert summaries["2001"].pin_count == 1
+    assert not hasattr(summaries["2001"], "pin_count")
     assert summaries["2001"].collection_item_count == 1
     assert summaries["2001"].import_count == 1
     assert summaries["2002"].post_count == 1
@@ -205,10 +204,8 @@ def test_source_deletion_cascades_and_preserves_unselected_data(
     repository.create_tag_rule(tag.id, "keptmarker")
     repository.set_manual_tag("2101", 11, tag.id, True)
     repository.set_manual_tag("2102", 12, tag.id, True)
-    repository.set_bookmark("2101", 11, True)
-    repository.set_bookmark("2102", 12, True)
-    repository.set_pin("2101", 11, expires_at=None, limit_per_source=10)
-    repository.set_pin("2102", 12, expires_at=None, limit_per_source=10)
+    repository.set_bookmark("2101", 11, True, expires_at="2099-01-01T00:00:00Z")
+    repository.set_bookmark("2102", 12, True, expires_at="2099-01-01T00:00:00Z")
     collection = repository.create_collection(
         "Both sources", PostQuery(source_ids=("2101", "2102"))
     )
@@ -224,7 +221,12 @@ def test_source_deletion_cascades_and_preserves_unselected_data(
     assert repository.has_imported_export(removed_hash) is False
     assert repository.has_imported_export(kept_hash) is True
     assert repository.list_tags() == [tag]
-    assert [pin.source_id for pin in repository.list_pins()] == ["2102"]
+    assert [
+        record.source_id
+        for record in repository.query_posts(
+            PostQuery(bookmark_state="bookmarked")
+        ).items
+    ] == ["2102"]
     assert repository.list_collection_tags(collection.id, "2101", 11) == ()
     assert repository.list_collection_tags(collection.id, "2102", 12) == ("Local",)
     collection_records = repository.query_collection(collection.id).items
@@ -1458,41 +1460,118 @@ def test_child_collection_is_limited_to_parent_snapshot_and_parent_cannot_be_del
         repository.delete_collection(parent.id)
 
 
-def test_pin_limit_is_per_source_and_expired_pins_release_capacity(
-    repository: Repository,
+def test_favorite_expiry_controls_activity_without_a_per_source_limit(
+    repository: Repository, tmp_path: Path
 ) -> None:
     source_a = Source("1001", None, "Alpha", True, True)
     source_b = Source("1002", None, "Beta", True, True)
     repository.save_import(
         source_a,
         [
-            Post(1, "first", "2026-01-01T00:00:00Z"),
-            Post(2, "second", "2026-01-01T00:00:00Z"),
-            Post(3, "third", "2026-01-01T00:00:00Z"),
+            Post(message_id, f"post {message_id}", "2026-01-01T00:00:00Z")
+            for message_id in range(1, 15)
         ],
     )
     repository.save_import(
         source_b, [Post(2, "same id, another source", "2026-01-01T00:00:00Z")]
     )
-    now = "2026-01-02T00:00:00Z"
 
-    repository.set_pin("1001", 1, expires_at=now, limit_per_source=1, now=now)
-    repository.set_pin("1001", 2, expires_at=None, limit_per_source=1, now=now)
-    repository.set_pin("1002", 2, expires_at=None, limit_per_source=1, now=now)
+    for message_id in range(2, 14):
+        repository.set_bookmark(
+            "1001", message_id, True, expires_at="2099-01-01T00:00:00Z"
+        )
+    repository.set_bookmark("1002", 2, True)
+    repository.set_bookmark("1001", 1, True, expires_at="2099-01-01T00:00:00Z")
     with pytest.raises(ValueError):
-        repository.set_pin("1001", 3, expires_at=None, limit_per_source=1, now=now)
+        repository.set_bookmark("1001", 14, True, expires_at="2000-01-01T00:00:00Z")
 
-    assert {
-        (pin.source_id, pin.message_id) for pin in repository.list_pins(now=now)
-    } == {("1001", 2), ("1002", 2)}
-    assert {
+    with sqlite3.connect(tmp_path / "knowledge.sqlite3") as connection:
+        connection.execute(
+            "UPDATE bookmarks SET expires_at = '2000-01-01T00:00:00Z' "
+            "WHERE message_id = 1"
+        )
+        assert connection.execute("SELECT COUNT(*) FROM bookmarks").fetchone()[0] == 14
+
+    active = {
         (record.source_id, record.post.message_id)
-        for record in repository.query_posts(PostQuery(pin_state="pinned")).items
-    } == {("1001", 2), ("1002", 2)}
-    assert {
+        for record in repository.query_posts(
+            PostQuery(bookmark_state="bookmarked", limit=100)
+        ).items
+    }
+    assert active == {("1001", m) for m in range(2, 14)} | {("1002", 2)}
+    inactive = {
         (record.source_id, record.post.message_id)
-        for record in repository.query_posts(PostQuery(pin_state="not_pinned")).items
-    } == {("1001", 1), ("1001", 3)}
+        for record in repository.query_posts(
+            PostQuery(bookmark_state="not_bookmarked", limit=100)
+        ).items
+    }
+    assert inactive == {("1001", 1), ("1001", 14)}
+    expired = repository.query_posts(PostQuery(source_id="1001", text="post 1")).items
+    assert all(
+        not record.bookmarked for record in expired if record.post.message_id == 1
+    )
+
+    repository.set_bookmark("1001", 1, True)
+    readded = next(
+        record
+        for record in repository.query_posts(
+            PostQuery(bookmark_state="bookmarked", limit=100)
+        ).items
+        if (record.source_id, record.post.message_id) == ("1001", 1)
+    )
+    assert readded.bookmark_expires_at is None
+
+
+def test_legacy_pin_state_in_saved_filters_maps_to_favorites(
+    repository: Repository, tmp_path: Path
+) -> None:
+    with sqlite3.connect(tmp_path / "knowledge.sqlite3") as connection:
+        connection.execute(
+            "UPDATE feed_preferences SET last_filter_json = ? WHERE id = 1",
+            (json.dumps({"pin_state": "pinned", "bookmark_state": "all"}),),
+        )
+        connection.execute(
+            "INSERT INTO saved_feed_filters "
+            "(name, name_key, criteria_json, created_at) "
+            "VALUES (?, ?, ?, '2026-01-01T00:00:00Z'), "
+            "(?, ?, ?, '2026-01-01T00:00:00Z')",
+            (
+                "Without pins",
+                "without pins",
+                json.dumps({"pin_state": "not_pinned", "bookmark_state": "all"}),
+                "Explicit bookmarks",
+                "explicit bookmarks",
+                json.dumps({"pin_state": "not_pinned", "bookmark_state": "bookmarked"}),
+            ),
+        )
+
+    assert repository.get_last_feed_filter().bookmark_state == "bookmarked"
+    states = {
+        saved.name: saved.criteria.bookmark_state
+        for saved in repository.list_saved_feed_filters()
+    }
+    assert states == {
+        "Without pins": "not_bookmarked",
+        "Explicit bookmarks": "bookmarked",
+    }
+    assert not hasattr(repository.get_last_feed_filter(), "pin_state")
+
+
+def test_legacy_pin_state_in_saved_collection_maps_to_favorites(
+    repository: Repository, tmp_path: Path
+) -> None:
+    with sqlite3.connect(tmp_path / "knowledge.sqlite3") as connection:
+        connection.execute(
+            "INSERT INTO saved_collections "
+            "(name, criteria_json, parent_id, created_at, updated_at) "
+            "VALUES ('Legacy pinned', ?, NULL, '2026-01-01T00:00:00Z', "
+            "'2026-01-01T00:00:00Z')",
+            (json.dumps({"pin_state": "pinned", "bookmark_state": "all"}),),
+        )
+
+    (collection,) = repository.list_collections()
+    assert collection.criteria.bookmark_state == "bookmarked"
+    assert not hasattr(collection.criteria, "pin_state")
 
 
 def test_pagination_is_stable_for_equal_dates_and_has_no_duplicates(
