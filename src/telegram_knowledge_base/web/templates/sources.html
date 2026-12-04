@@ -1,10 +1,61 @@
 {% extends "base.html" %}
 {% block title %}Источники{% endblock %}
+{% macro export_instructions(channel_name) -%}
+<details>
+  <summary>Как вручную экспортировать «{{ channel_name }}»</summary>
+  <ol>
+    <li>Откройте канал в Telegram Desktop и выберите «Экспорт истории чата».</li>
+    <li>Выберите JSON, снимите отметки со всех типов медиа и задайте нужный период.</li>
+    <li>Сохраните экспорт в основную или одну из добавленных папок импорта.</li>
+    <li>Вернитесь сюда и нажмите «Проверить все папки».</li>
+  </ol>
+  <p>Приложение не входит в Telegram и не управляет Telegram Desktop. Напоминание само по себе не создаёт источник или публикации.</p>
+</details>
+{%- endmacro %}
 {% block content %}
 <h1>Источники</h1>
 {% if source_deletion_error %}
 <p class="notice error" role="alert">{{ source_deletion_error }}</p>
 {% endif %}
+<section class="panel" id="export-targets">
+  <h2>Напоминания об экспорте</h2>
+  <p>Добавьте выбранные каналы, чтобы сохранить их отдельно от уже импортированных источников. Экспорт выполняется вручную в Telegram Desktop.</p>
+  {% if export_target_error %}
+  <p class="notice error" role="alert">{{ export_target_error }}</p>
+  {% endif %}
+  <form method="post" action="/sources/export-targets" class="export-target-add">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="export-target-name">Название канала</label>
+    <input id="export-target-name" type="text" name="name" required>
+    <label for="export-target-username">Публичный username (необязательно)</label>
+    <input id="export-target-username" type="text" name="username"
+      placeholder="channel_name" autocomplete="off" spellcheck="false">
+    <button type="submit">Добавить напоминание</button>
+  </form>
+  {% if export_targets %}
+  <ul class="export-target-list">
+    {% for target in export_targets %}
+    {% set matches = export_target_matches.get(target.id, ()) %}
+    <li>
+      <strong>{{ target.name }}</strong>
+      {% if target.username %}<span class="muted">@{{ target.username }}</span>{% endif %}
+      {% if matches|length == 1 %}
+      <p class="muted">Возможно, уже импортирован как «{{ matches[0] }}». Это подсказка по username, источник и напоминание остаются отдельными.</p>
+      {% elif matches|length > 1 %}
+      <p class="muted">Найдено несколько совпадений по username. Проверьте импортированные источники ниже вручную.</p>
+      {% endif %}
+      {{ export_instructions(target.name) }}
+      <form method="post" action="/sources/export-targets/{{ target.id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="secondary" type="submit">Удалить напоминание</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">Напоминаний пока нет. Уже импортированные каналы показаны ниже.</p>
+  {% endif %}
+</section>
 <section class="panel" id="import-inbox">
   <h2 id="import-directories">Папки импорта</h2>
   {% if import_directory_error %}
@@ -202,6 +253,7 @@
     <h2>{{ source.title }}</h2>
     <p>{{ counts.get(source.telegram_id, 0) }} публикаций</p>
     <p class="muted">{{ source.telegram_id }}</p>
+    {{ export_instructions(source.title) }}
     <label class="source-delete-check">
       <input type="checkbox" name="source_ids" value="{{ source.telegram_id }}" form="source-delete-form">
       Выбрать для удаления

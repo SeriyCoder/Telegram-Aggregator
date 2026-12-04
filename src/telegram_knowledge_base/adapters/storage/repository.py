@@ -22,6 +22,7 @@ from telegram_knowledge_base.domain.models import (
     DictionaryTagPreview,
     DictionaryTagRun,
     ExportImportRecord,
+    ExportTarget,
     FeedHistoryState,
     FilterRule,
     ImportDirectory,
@@ -110,6 +111,40 @@ class Repository:
             Source(row[0], row[1], row[2] or "", True, True, bool(row[3]))
             for row in rows
         ]
+
+    def list_export_targets(self) -> list[ExportTarget]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, name, username FROM export_targets "
+                "ORDER BY name COLLATE NOCASE, id"
+            ).fetchall()
+        return [ExportTarget(int(row[0]), str(row[1]), row[2]) for row in rows]
+
+    def add_export_target(self, name: str, username: str | None = None) -> ExportTarget:
+        normalized_name = name.strip()
+        if not normalized_name:
+            raise ValueError("The export target name cannot be empty.")
+        normalized_username = (
+            username.strip().removeprefix("@").strip().casefold()
+            if username is not None
+            else ""
+        ) or None
+        with self._connection() as connection, connection:
+            cursor = connection.execute(
+                "INSERT INTO export_targets (name, username) VALUES (?, ?)",
+                (normalized_name, normalized_username),
+            )
+        return ExportTarget(
+            int(cursor.lastrowid or 0), normalized_name, normalized_username
+        )
+
+    def remove_export_target(self, target_id: int) -> None:
+        with self._connection() as connection, connection:
+            cursor = connection.execute(
+                "DELETE FROM export_targets WHERE id = ?", (target_id,)
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("The export target does not exist.")
 
     def list_import_directories(self) -> list[ImportDirectory]:
         with self._connection() as connection:

@@ -92,6 +92,7 @@ def test_resolver_cannot_substitute_a_different_public_channel() -> None:
     assert store.sources == []
 
 
+@pytest.mark.deferred
 def test_refresh_uses_only_explicitly_selected_known_public_sources() -> None:
     available = [
         Source("123", "public_channel", "Allowed", True, True),

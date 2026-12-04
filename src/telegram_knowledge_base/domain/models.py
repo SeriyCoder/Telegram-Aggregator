@@ -16,6 +16,13 @@ class Source:
 
 
 @dataclass(frozen=True, slots=True)
+class ExportTarget:
+    id: int
+    name: str
+    username: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Post:
     message_id: int
     text: str

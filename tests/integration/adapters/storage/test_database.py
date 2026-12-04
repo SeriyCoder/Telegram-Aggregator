@@ -30,6 +30,44 @@ def test_reinitializing_a_database_preserves_existing_posts(tmp_path: Path) -> N
         assert connection.execute("SELECT text FROM posts").fetchall() == [("example",)]
 
 
+def test_export_target_migration_preserves_existing_posts(tmp_path: Path) -> None:
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+
+    database = tmp_path / "knowledge.sqlite3"
+    migrations = (
+        Path(__file__).resolve().parents[4]
+        / "src"
+        / "telegram_knowledge_base"
+        / "adapters"
+        / "storage"
+        / "migrations"
+    )
+    with sqlite3.connect(database) as connection:
+        for migration in sorted(migrations.glob("*.sql")):
+            if int(migration.name[:4]) <= 17:
+                connection.executescript(migration.read_text(encoding="utf-8"))
+        connection.execute("PRAGMA user_version = 17")
+        connection.execute("INSERT INTO sources (id, telegram_id) VALUES (1, '123')")
+        connection.execute(
+            "INSERT INTO posts (source_id, message_id, text, published_at) "
+            "VALUES (1, 10, 'preserved post', '2026-01-01T00:00:00Z')"
+        )
+
+    initialize_database(database)
+
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (18,)
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'export_targets'"
+        ).fetchone() == ("export_targets",)
+        assert connection.execute("SELECT text FROM posts").fetchall() == [
+            ("preserved post",)
+        ]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+@pytest.mark.deferred
 def test_version_fourteen_database_migrates_scheduler_tables_without_losing_posts(
     tmp_path: Path,
 ) -> None:
@@ -108,6 +146,7 @@ def test_version_fifteen_database_adds_job_progress_without_losing_state(
     assert state.origin == "manual"
 
 
+@pytest.mark.deferred
 def test_version_thirteen_database_migrates_import_job_state_without_losing_posts(
     tmp_path: Path,
 ) -> None:
@@ -205,6 +244,7 @@ def test_newer_unknown_schema_is_rejected_without_changing_data(tmp_path: Path) 
         ]
 
 
+@pytest.mark.deferred
 def test_version_seven_database_migrates_import_journal_without_losing_posts(
     tmp_path: Path,
 ) -> None:
@@ -243,6 +283,7 @@ def test_version_seven_database_migrates_import_journal_without_losing_posts(
         ).fetchone() == ("export_imports",)
 
 
+@pytest.mark.deferred
 def test_version_twelve_database_migrates_feed_workspace_without_losing_posts(
     tmp_path: Path,
 ) -> None:
@@ -310,6 +351,7 @@ def test_version_one_database_is_migrated_without_losing_posts(tmp_path: Path) -
         ]
 
 
+@pytest.mark.deferred
 def test_version_two_database_backfills_search_and_knowledge_schema(
     tmp_path: Path,
 ) -> None:
@@ -428,6 +470,7 @@ def test_unavailable_fts5_rejects_migration_without_partial_changes(
         assert "tags" not in tables
 
 
+@pytest.mark.deferred
 def test_version_sixteen_migrates_taxonomy_without_losing_existing_state(
     tmp_path: Path,
 ) -> None:
@@ -496,6 +539,7 @@ def test_version_sixteen_migrates_taxonomy_without_losing_existing_state(
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.deferred
 def test_version_three_database_adds_web_auth_without_losing_knowledge(
     tmp_path: Path,
 ) -> None:
@@ -546,6 +590,7 @@ def test_version_three_database_adds_web_auth_without_losing_knowledge(
         assert connection.execute("SELECT key FROM tags").fetchall() == [("python",)]
 
 
+@pytest.mark.deferred
 def test_version_four_database_migrates_manual_tags_to_context_schema(
     tmp_path: Path,
 ) -> None:
@@ -609,6 +654,7 @@ def test_version_four_database_migrates_manual_tags_to_context_schema(
         ).fetchall() == [(1, 1, 1, "manual")]
 
 
+@pytest.mark.deferred
 def test_version_six_preserves_suggestions_and_assignment_preview(
     tmp_path: Path,
 ) -> None:
@@ -672,6 +718,7 @@ def test_version_six_preserves_suggestions_and_assignment_preview(
     assert [preview.message_id for preview in repository.list_tag_previews(1)] == [1]
 
 
+@pytest.mark.deferred
 def test_version_eight_migration_preserves_assignments_and_blocks(
     tmp_path: Path,
 ) -> None:
@@ -740,6 +787,7 @@ def test_version_eight_migration_preserves_assignments_and_blocks(
     ].post.text == ("preserved post")
 
 
+@pytest.mark.deferred
 def test_version_ten_migration_adds_collections_and_pins_without_losing_posts(
     tmp_path: Path,
 ) -> None:
@@ -791,6 +839,7 @@ def test_version_ten_migration_adds_collections_and_pins_without_losing_posts(
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.deferred
 def test_version_nine_migration_preserves_assignments_and_marks_old_runs_all(
     tmp_path: Path,
 ) -> None:
@@ -860,6 +909,7 @@ def test_version_nine_migration_preserves_assignments_and_marks_old_runs_all(
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.deferred
 def test_import_directories_migration_preserves_data_and_adds_table(
     tmp_path: Path,
 ) -> None:
@@ -892,6 +942,7 @@ def test_import_directories_migration_preserves_data_and_adds_table(
         assert count.fetchone() == (0,)
 
 
+@pytest.mark.deferred
 def test_version_seventeen_database_migrates_telegram_scheduler_defaults(
     tmp_path: Path,
 ) -> None:

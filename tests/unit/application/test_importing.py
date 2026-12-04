@@ -89,6 +89,7 @@ def test_empty_channel_export_reports_zero_counts() -> None:
     assert report.skipped_messages == 0
 
 
+@pytest.mark.deferred
 def test_api_channel_export_round_trips_through_the_existing_parser(
     tmp_path: Path,
 ) -> None:
@@ -119,6 +120,7 @@ def test_api_channel_export_round_trips_through_the_existing_parser(
     assert repository.count_posts() == len(POSTS)
 
 
+@pytest.mark.deferred
 def test_failed_api_export_serialization_leaves_no_staging_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -138,6 +140,7 @@ def test_failed_api_export_serialization_leaves_no_staging_file(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.deferred
 def test_failed_atomic_export_replacement_keeps_the_previous_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

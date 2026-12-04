@@ -3,9 +3,9 @@
 | Field | Value |
 | --- | --- |
 | phase | Phase 1 - MVP |
-| current_item | FUTURE-27 |
-| stage | memo |
-| active_memo | `doc/work/active/FUTURE-27-memo.md` |
+| current_item | — |
+| stage | idle |
+| active_memo | — |
 | last_audit | 2026-11-30 |
 | updated | 2026-12-04 |
 | contour_size | Full |
@@ -33,3 +33,4 @@
 | 2026-12-02 | FUTURE-24 | Фоновый импорт с достоверным индикатором прогресса | `doc/work/archive/phase-1/FUTURE-24-memo.md`, `FUTURE-24-test-plan.md` |
 | 2026-12-02 | FUTURE-06 | Автообновление и фоновые задания знаний | `doc/work/archive/phase-1/FUTURE-06-memo.md`, `FUTURE-06-test-plan.md` |
 | 2026-12-02 | FUTURE-25 | Иерархический каталог тегов и локальная классификация | `doc/work/archive/phase-1/FUTURE-25-memo.md`, `FUTURE-25-test-plan.md` |
+| 2026-12-04 | FUTURE-27 | Упрощённый локальный экспорт выбранных каналов через Telegram Desktop | `doc/work/archive/phase-1/FUTURE-27-memo.md`, `FUTURE-27-test-plan.md` |

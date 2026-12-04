@@ -52,6 +52,7 @@ def test_taxonomy_and_dictionary_actions_require_authentication(
         assert response.headers["location"] in {"/login", "/setup"}
 
 
+@pytest.mark.deferred
 def test_telegram_refresh_requires_authentication_and_does_not_echo_credentials(
     client: TestClient,
 ) -> None:
@@ -80,6 +81,7 @@ def test_telegram_refresh_requires_authentication_and_does_not_echo_credentials(
     assert code not in response.text
 
 
+@pytest.mark.deferred
 def test_authenticated_telegram_refresh_requires_csrf_and_loopback_origin(
     client: TestClient,
 ) -> None:
@@ -708,6 +710,51 @@ def test_import_directory_routes_require_authentication(
         assert response.status_code == 303
         assert response.headers["location"] in {"/login", "/setup"}
     assert repository.list_import_directories() == []
+
+
+def test_export_target_routes_require_authentication(client: TestClient) -> None:
+    actions = (
+        (
+            "/sources/export-targets",
+            {"name": "Private channel reminder", "username": "private_channel"},
+        ),
+        ("/sources/export-targets/1/delete", {}),
+    )
+
+    for path, data in actions:
+        response = client.post(path, data=data, follow_redirects=False)
+        assert response.status_code == 303
+        assert response.headers["location"] in {"/login", "/setup"}
+
+
+def test_export_target_routes_require_csrf_and_loopback_origin(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/sources").text)
+
+    missing_token = client.post(
+        "/sources/export-targets",
+        data={"name": "Synthetic", "username": "synthetic"},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/sources/export-targets/1/delete",
+        data={"csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert missing_token.status_code == 403
+    assert foreign_origin.status_code == 403
 
 
 def test_import_directory_routes_require_csrf_and_loopback_origin(

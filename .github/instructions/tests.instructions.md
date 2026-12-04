@@ -22,6 +22,12 @@ tests use fakes for Telegram and never require credentials or network access.
 - Each new test must name one behavior whose removal or change would be visible
   in the active item. Existing full-suite checks still run before close to prove
   that the focused change preserved prior behaviour.
+- If an item is paused while its unimplemented RED tests would block unrelated
+  work, mark only those item-specific tests with `@pytest.mark.deferred`. The
+  default suite excludes this marker; preserve the tests and their assertions.
+  Run them explicitly with `python -m pytest -m deferred`, and remove the marker
+  before resuming the item so its tests rejoin the default suite. Never defer
+  tests for the active item or tests protecting behavior that remains required.
 - Never weaken, skip or delete a test to make it pass. A wrong test is fixed in
   the open, with the reason recorded in the memo's Deviations.
 - No network in any test.

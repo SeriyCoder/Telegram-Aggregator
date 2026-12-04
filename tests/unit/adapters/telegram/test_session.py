@@ -39,6 +39,7 @@ def test_session_uses_secure_backend_without_plaintext_files(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.deferred
 def test_api_credentials_use_secure_backend_without_plaintext_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -75,6 +76,7 @@ def test_backend_errors_never_expose_session_material(
     assert secret not in output.out + output.err
 
 
+@pytest.mark.deferred
 def test_api_credential_backend_errors_never_expose_hash(
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:

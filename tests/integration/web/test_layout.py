@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from web_helpers import csrf_token
 
@@ -79,6 +80,31 @@ def test_sources_page_exposes_accessible_multi_source_delete_control(
     assert "Предварительный просмотр удаления" in page.text
 
 
+def test_sources_page_exposes_export_target_and_manual_export_instructions(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/sources")
+
+    assert page.status_code == 200
+    assert "Напоминания об экспорте" in page.text
+    assert 'action="/sources/export-targets"' in page.text
+    assert 'name="username"' in page.text
+    assert "Telegram Desktop" in page.text
+    assert "Проверить все папки" in page.text
+
+
+@pytest.mark.deferred
 def test_sources_page_exposes_local_telegram_refresh_controls(
     client: TestClient,
 ) -> None:

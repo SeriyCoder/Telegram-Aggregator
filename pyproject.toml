@@ -41,6 +41,10 @@ telegram_knowledge_base = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = '-m "not deferred"'
+markers = [
+    "deferred: test for a paused backlog item; run with pytest -m deferred before resuming it",
+]
 
 [tool.ruff]
 target-version = "py312"

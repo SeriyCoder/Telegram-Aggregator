@@ -1675,6 +1675,79 @@ def test_sources_page_separates_import_folders_and_imported_sources(
     assert re.search(r"<details(?![^>]*\bopen\b)[^>]*>\s*<summary>Папки", page.text)
 
 
+def test_export_target_submission_is_local_escaped_and_not_an_import(
+    client: TestClient, web_database: Path
+) -> None:
+    token = _setup_session(client)
+    repository = Repository(web_database)
+    sources_before = repository.list_sources()
+    posts_before = repository.count_posts()
+    target_name = "<img src=x onerror=alert(1)>"
+
+    response = client.post(
+        "/sources/export-targets",
+        data={
+            "name": target_name,
+            "username": "market_channel",
+            "csrf_token": token,
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    page = client.get("/sources")
+    assert "&lt;img src=x onerror=alert(1)&gt;" in page.text
+    assert target_name not in page.text
+    assert "market_channel" in page.text
+    assert repository.list_sources() == sources_before
+    assert repository.count_posts() == posts_before
+
+
+def test_export_target_submission_rejects_empty_name(
+    client: TestClient, web_database: Path
+) -> None:
+    token = _setup_session(client)
+    repository = Repository(web_database)
+    sources_before = repository.list_sources()
+    posts_before = repository.count_posts()
+
+    response = client.post(
+        "/sources/export-targets",
+        data={"name": " ", "username": "market_channel", "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 400
+    assert repository.list_sources() == sources_before
+    assert repository.count_posts() == posts_before
+
+
+def test_export_target_removal_preserves_imported_source_and_posts(
+    client: TestClient, web_database: Path
+) -> None:
+    from telegram_knowledge_base.domain.models import Post, Source
+
+    token = _setup_session(client)
+    repository = Repository(web_database)
+    sources_before = repository.list_sources()
+    posts_before = repository.count_posts()
+    source = Source("9876543210123", "market_channel", "Market channel", True, True)
+    repository.save_import(source, [Post(1, "synthetic post", "2026-01-01T00:00:00Z")])
+    target = repository.add_export_target("Market channel", "market_channel")
+
+    response = client.post(
+        f"/sources/export-targets/{target.id}/delete",
+        data={"csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sources#export-targets"
+    assert repository.list_export_targets() == []
+    assert set(repository.list_sources()) == {*sources_before, source}
+    assert repository.count_posts() == posts_before + 1
+
+
 def test_added_import_folder_persists_and_imports_nested_exports(
     client: TestClient, web_database: Path, tmp_path: Path
 ) -> None:

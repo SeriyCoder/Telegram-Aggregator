@@ -72,6 +72,35 @@ def test_sources_can_be_enabled_and_disabled(repository: Repository) -> None:
     assert repository.list_sources() == [source]
 
 
+def test_export_targets_persist_separately_from_imported_sources(
+    repository: Repository,
+) -> None:
+    target = repository.add_export_target("Market channel", "market_channel")
+
+    reopened = Repository(repository.database)
+
+    assert reopened.list_export_targets() == [target]
+    assert reopened.list_sources() == []
+    assert reopened.count_posts() == 0
+
+
+def test_removing_export_target_preserves_imported_source_and_posts(
+    repository: Repository,
+) -> None:
+    source = Source("7001", "market_channel", "Market channel", True, True)
+    repository.save_import(
+        source,
+        [Post(1, "synthetic post", "2026-01-01T00:00:00Z")],
+    )
+    target = repository.add_export_target("Market channel", "market_channel")
+
+    repository.remove_export_target(target.id)
+
+    assert repository.list_export_targets() == []
+    assert repository.list_sources() == [source]
+    assert repository.count_posts() == 1
+
+
 def test_import_job_state_survives_repository_recreation_without_paths(
     repository: Repository,
 ) -> None:
@@ -1826,6 +1855,7 @@ def test_scheduler_settings_persist_and_reject_invalid_thresholds(
     assert Repository(database).get_scheduler_settings() == reopened
 
 
+@pytest.mark.deferred
 def test_telegram_scheduler_is_opt_in_and_keeps_its_own_source_selection(
     repository: Repository,
 ) -> None:

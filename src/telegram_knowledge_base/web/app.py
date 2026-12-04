@@ -377,19 +377,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         deletion_preview: tuple[SourceDeletionSummary, ...] = (),
         deletion_error: str | None = None,
         directory_error: str | None = None,
+        export_target_error: str | None = None,
         status_code: int = 200,
     ) -> Response:
         import_job = store.get_import_job_state()
         has_candidates = inbox_has_candidates(store, current.inbox_dir)
+        sources = store.list_sources()
+        export_targets = store.list_export_targets()
+        export_target_matches: dict[int, tuple[str, ...]] = {}
+        for target in export_targets:
+            if target.username is None:
+                continue
+            matches = tuple(
+                source.title
+                for source in sources
+                if source.username is not None
+                and source.username.strip().removeprefix("@").casefold()
+                == target.username
+            )
+            if matches:
+                export_target_matches[target.id] = matches
         response = content_response(
             request,
             templates,
             "sources.html",
             {
-                "sources": store.list_sources(),
+                "sources": sources,
                 "counts": store.count_posts_by_source(),
                 "inbox_dir": current.inbox_dir,
                 "import_directories": store.list_import_directories(),
+                "export_targets": export_targets,
+                "export_target_matches": export_target_matches,
+                "export_target_error": export_target_error,
                 "import_directory_error": directory_error,
                 "inbox_imports": store.list_export_imports(),
                 "import_job": import_job,
@@ -2544,6 +2563,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=404,
             )
         return RedirectResponse("/sources#import-directories", status_code=303)
+
+    @app.post("/sources/export-targets")
+    def export_target_add(
+        request: Request,
+        name: str = Form(""),
+        username: str | None = Form(None),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            store.add_export_target(name, username)
+        except ValueError:
+            return sources_response(
+                request,
+                store,
+                export_target_error="Введите название канала.",
+                status_code=400,
+            )
+        return RedirectResponse("/sources#export-targets", status_code=303)
+
+    @app.post("/sources/export-targets/{target_id}/delete")
+    def export_target_remove(
+        target_id: int,
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            store.remove_export_target(target_id)
+        except ValueError:
+            return sources_response(
+                request,
+                store,
+                export_target_error="Напоминание не найдено.",
+                status_code=404,
+            )
+        return RedirectResponse("/sources#export-targets", status_code=303)
 
     @app.post("/sources/delete-preview", response_class=HTMLResponse)
     def source_delete_preview(

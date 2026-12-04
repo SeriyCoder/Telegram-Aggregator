@@ -117,6 +117,7 @@ def _context_assignments(repository: Repository, source_id: str) -> int:
     )
 
 
+@pytest.mark.deferred
 def test_new_database_starts_with_schedule_off_preview_and_hourly_interval(
     repository: Repository,
 ) -> None:

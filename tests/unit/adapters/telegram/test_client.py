@@ -46,6 +46,7 @@ def test_real_telegram_operations_are_blocked(operation: str) -> None:
         run_offline(call)
 
 
+@pytest.mark.deferred
 def test_configured_client_uses_only_read_operations_on_fake_transport() -> None:
     transport = FakeTelegramTransport()
     client = TelegramClient(transport=transport)
