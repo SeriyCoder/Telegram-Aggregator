@@ -79,6 +79,28 @@ def test_sources_page_exposes_accessible_multi_source_delete_control(
     assert "Предварительный просмотр удаления" in page.text
 
 
+def test_sources_page_exposes_local_telegram_refresh_controls(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/sources")
+
+    assert page.status_code == 200
+    assert 'action="/sources/telegram/refresh"' in page.text
+    assert 'name="telegram_source_ids"' in page.text
+    assert "Обновить выбранные каналы" in page.text
+
+
 def test_collection_page_has_collapsed_help_for_its_mechanics(
     client: TestClient,
 ) -> None:
@@ -645,3 +667,26 @@ def test_assignment_statistics_handle_empty_preview(
     assert "Разных тегов: <strong>0</strong>" in page.text
     assert 'class="confidence-table"' not in page.text
     assert re.search(r'<button type="submit"\s+disabled', page.text)
+
+
+def test_tags_page_exposes_accessible_three_level_taxonomy_controls(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    page = client.get("/tags")
+
+    assert page.status_code == 200
+    for level in ("taxonomy_level1", "taxonomy_level2", "taxonomy_tag"):
+        assert f'name="{level}"' in page.text
+    assert "Область" in page.text
+    assert "Подраздел" in page.text

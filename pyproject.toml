@@ -33,6 +33,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 telegram_knowledge_base = [
     "adapters/storage/migrations/*.sql",
+    "resources/*.csv",
     "web/templates/*.html",
     "web/static/*",
 ]

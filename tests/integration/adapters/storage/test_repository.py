@@ -11,6 +11,7 @@ import pytest
 from telegram_knowledge_base.adapters.storage.lock import AccountLock
 from telegram_knowledge_base.adapters.storage.repository import Repository
 from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+from telegram_knowledge_base.application.tagging import preview_dictionary_tagging
 from telegram_knowledge_base.domain.models import (
     Post,
     PostPage,
@@ -1825,6 +1826,21 @@ def test_scheduler_settings_persist_and_reject_invalid_thresholds(
     assert Repository(database).get_scheduler_settings() == reopened
 
 
+def test_telegram_scheduler_is_opt_in_and_keeps_its_own_source_selection(
+    repository: Repository,
+) -> None:
+    repository.save_import(Source("111", None, "Alpha", True, True), [])
+    repository.save_import(Source("222", None, "Beta", True, True), [])
+
+    settings = repository.get_scheduler_settings()
+    assert settings.telegram_refresh_enabled is False
+    assert repository.list_scheduler_telegram_sources() == []
+
+    repository.set_scheduler_telegram_sources(["222", "111", "222"])
+
+    assert repository.list_scheduler_telegram_sources() == ["222", "111"]
+
+
 def test_scheduler_exclusions_survive_source_deletion_with_unknown_title(
     repository: Repository,
 ) -> None:
@@ -1876,3 +1892,86 @@ def test_knowledge_job_state_round_trip_and_cancellation(
     assert repository.get_knowledge_job_state() == state
     assert repository.get_knowledge_job_state().completed_bytes == 800
     assert repository.knowledge_job_cancellation_requested("job-1") is True
+
+
+def test_taxonomy_application_is_idempotent_and_preserves_user_assignment(
+    knowledge_repository: Repository,
+) -> None:
+    import telegram_knowledge_base.application.tagging as tagging
+
+    parse_seed = getattr(tagging, "parse_tag_taxonomy_seed", None)
+    apply_taxonomy = getattr(knowledge_repository, "apply_tag_taxonomy", None)
+    list_taxonomy = getattr(knowledge_repository, "list_tag_taxonomy", None)
+    assert callable(parse_seed), "The application must validate bundled taxonomy CSVs."
+    assert callable(apply_taxonomy), "The repository must apply validated taxonomy."
+    assert callable(list_taxonomy), "The repository must return installed taxonomy."
+
+    root = Path(__file__).resolve().parents[4]
+    seed = parse_seed(
+        (root / "doc" / "reference" / "tag-taxonomy-v1.csv").read_text(
+            encoding="utf-8"
+        ),
+        (root / "doc" / "reference" / "tag-keywords-v1.csv").read_text(
+            encoding="utf-8"
+        ),
+    )
+    personal_tag = knowledge_repository.create_tag(
+        "Private user tag", "private-user-tag", None
+    )
+    knowledge_repository.set_manual_tag("1001", 1, personal_tag.id, True)
+    before = knowledge_repository.query_posts(PostQuery(tag_keys=("private-user-tag",)))
+
+    apply_taxonomy(seed)
+    first_install = list_taxonomy()
+    apply_taxonomy(seed)
+
+    assert len(first_install) == 64
+    assert list_taxonomy() == first_install
+    assert knowledge_repository.find_tag_by_key("private-user-tag") == personal_tag
+    assert (
+        knowledge_repository.query_posts(PostQuery(tag_keys=("private-user-tag",)))
+        == before
+    )
+
+
+def test_dictionary_preview_and_apply_respect_tag_blocks(
+    repository: Repository,
+) -> None:
+    source = Source("123", None, "Synthetic", True, True)
+    tag = repository.create_tag("Dictionary topic", "dictionary-topic", None)
+    repository.save_import(
+        source,
+        [
+            Post(message_id, "Marker context", "2026-01-01T00:00:00Z")
+            for message_id in (1, 2, 3)
+        ],
+    )
+    with sqlite3.connect(repository.database) as connection:
+        connection.executemany(
+            "INSERT INTO tag_dictionary_rules "
+            "(tag_id, stem, strength, weight, match) VALUES (?, ?, ?, ?, ?)",
+            [
+                (tag.id, "marker", "strong", 3, "whole_word"),
+                (tag.id, "context", "weak", 1, "whole_word"),
+            ],
+        )
+
+    preview = preview_dictionary_tagging(repository, ("123",), threshold=4)
+    repository.set_feed_tag_suppressed("123", 1, tag.id, True)
+    repository.set_context_tag_blocked("123", 2, tag.id, True)
+
+    assert [
+        item.message_id for item in repository.list_dictionary_tag_previews(preview.id)
+    ] == [1, 2, 3]
+    assert repository.apply_dictionary_tag_run(preview.id) == 1
+    assignments = repository.query_posts(
+        PostQuery(source_id="123", tag_keys=("dictionary-topic",))
+    ).items
+    assert [item.post.message_id for item in assignments] == [3]
+    assert assignments[0].tag_origins[0].origins == {TagOrigin.DICTIONARY}
+
+    refreshed = preview_dictionary_tagging(repository, ("123",), threshold=4)
+    assert [
+        item.message_id
+        for item in repository.list_dictionary_tag_previews(refreshed.id)
+    ] == [3]

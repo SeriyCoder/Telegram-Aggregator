@@ -89,6 +89,79 @@ def test_empty_channel_export_reports_zero_counts() -> None:
     assert report.skipped_messages == 0
 
 
+def test_api_channel_export_round_trips_through_the_existing_parser(
+    tmp_path: Path,
+) -> None:
+    from telegram_knowledge_base.adapters.storage.repository import Repository
+    from telegram_knowledge_base.adapters.storage.sqlite import initialize_database
+    from telegram_knowledge_base.adapters.telegram_export.parser import parse_export
+    from telegram_knowledge_base.adapters.telegram_export.serializer import (
+        write_channel_export,
+    )
+    from telegram_knowledge_base.application.importing import import_export_inbox
+
+    expected = ChannelExport(CHANNEL, POSTS, 0)
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    path = inbox / "api-channel.json"
+    write_channel_export(path, expected)
+
+    assert parse_export(path) == expected
+
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    repository = Repository(database)
+    first = import_export_inbox(repository, inbox)
+    repeated = import_export_inbox(repository, inbox)
+
+    assert first.files[0].new_posts == len(POSTS)
+    assert repeated.files == []
+    assert repository.count_posts() == len(POSTS)
+
+
+def test_failed_api_export_serialization_leaves_no_staging_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from telegram_knowledge_base.adapters.telegram_export import serializer
+
+    destination = tmp_path / "inbox" / "api-channel.json"
+
+    def fail_serialization(export: ChannelExport) -> str:
+        raise ValueError("synthetic serialization failure")
+
+    monkeypatch.setattr(serializer, "serialize_channel_export", fail_serialization)
+
+    with pytest.raises(ValueError, match="synthetic serialization failure"):
+        serializer.write_channel_export(destination, ChannelExport(CHANNEL, POSTS, 0))
+
+    assert not destination.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_failed_atomic_export_replacement_keeps_the_previous_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from telegram_knowledge_base.adapters.telegram_export import serializer
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    destination = inbox / "api-channel.json"
+    destination.write_text("previous complete export", encoding="utf-8")
+
+    def fail_replace(source: Path, target: Path) -> None:
+        raise OSError("synthetic replacement failure")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+
+    with pytest.raises(OSError, match="synthetic replacement failure"):
+        serializer.write_channel_export(destination, ChannelExport(CHANNEL, POSTS, 0))
+
+    assert destination.read_text(encoding="utf-8") == "previous complete export"
+    assert list(inbox.iterdir()) == [destination]
+
+
 def test_discussion_channel_posts_are_imported_without_comment_data() -> None:
     group = Source("700000001", None, "Synthetic Discussion Group", False, True)
     store = Store(enabled=None)

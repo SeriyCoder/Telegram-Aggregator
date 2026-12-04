@@ -105,6 +105,27 @@ form > * + * { margin-top: .85rem; }
 .analysis-form fieldset { border: 1px solid #d5dbe5; border-radius: .6rem; margin: 0 0 1rem; padding: .8rem; }
 .analysis-form legend { font-weight: 700; padding: 0 .35rem; }
 .source-options { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.taxonomy-panel, .dictionary-tagging { margin: 1rem 0; }
+.taxonomy-filter {
+  align-items: end;
+  display: grid;
+  gap: .75rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 1rem 0;
+}
+.taxonomy-filter > * { margin: 0; min-width: 0; }
+.taxonomy-tree { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.taxonomy-tree > section, .taxonomy-section { min-width: 0; }
+.taxonomy-tree h4, .taxonomy-section h5 { margin: .4rem 0; overflow-wrap: anywhere; }
+.taxonomy-tree ul, .taxonomy-preview-list, .dictionary-preview-list {
+  display: grid;
+  gap: .55rem;
+  margin: .5rem 0;
+  padding-left: 1.25rem;
+}
+.taxonomy-preview-list li, .dictionary-preview-list li { overflow-wrap: anywhere; }
+.taxonomy-preview-list p, .dictionary-preview-list p { margin: .35rem 0; }
+.dictionary-preview-list details { margin-top: .35rem; }
 .threshold-grid, .manual-tag-form { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(10rem, 18rem)); align-items: end; }
 .threshold-grid select { max-width: 12.5rem; }
 .threshold-grid select[name="minimum_confidence"] { max-width: 7rem; }
@@ -250,6 +271,7 @@ form > * + * { margin-top: .85rem; }
   text-transform: uppercase;
 }
 .feed-filter-search { grid-template-columns: minmax(0, 1.6fr) repeat(2, minmax(0, 1fr)); }
+.feed-filter-taxonomy { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .feed-filter-sources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .feed-filter-secondary { grid-template-columns: repeat(2, minmax(0, 1.25fr)) repeat(3, minmax(0, 1fr)); }
 .feed-controls label { align-content: start; font-size: .85rem; min-width: 0; }
@@ -336,8 +358,9 @@ form > * + * { margin-top: .85rem; }
 }
 @media (max-width: 760px) {
   .feed-controls { padding: .85rem; }
-  .feed-filter-search, .feed-filter-sources, .feed-filter-secondary,
-  .feed-saved-content { grid-template-columns: minmax(0, 1fr); }
+  .feed-filter-search, .feed-filter-taxonomy, .feed-filter-sources,
+  .feed-filter-secondary, .feed-saved-content, .taxonomy-filter,
+  .taxonomy-tree { grid-template-columns: minmax(0, 1fr); }
   .feed .pin-form { align-items: start; }
   .feed .pin-form label { flex-basis: auto; max-width: 100%; width: 17rem; }
   .feed .post header { flex-direction: row; }

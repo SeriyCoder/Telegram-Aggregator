@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 _MIGRATIONS = {
     1: Path(__file__).with_name("migrations") / "0001_initial.sql",
     2: Path(__file__).with_name("migrations") / "0002_sync.sql",
@@ -20,6 +20,7 @@ _MIGRATIONS = {
     14: Path(__file__).with_name("migrations") / "0014_import_jobs.sql",
     15: Path(__file__).with_name("migrations") / "0015_knowledge_jobs.sql",
     16: Path(__file__).with_name("migrations") / "0016_knowledge_job_progress.sql",
+    17: Path(__file__).with_name("migrations") / "0017_tag_taxonomy.sql",
 }
 
 

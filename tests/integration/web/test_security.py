@@ -15,6 +15,8 @@ def test_content_routes_do_not_serve_database_or_source_paths(
         "/knowledge.sqlite3",
         "/../pyproject.toml",
         "/static/../result.json",
+        "/static/tag-taxonomy-v1.csv",
+        "/static/tag-keywords-v1.csv",
         "/scripts/reset_password.cmd",
         "/%2e%2e/%2e%2e/pyproject.toml",
     ):
@@ -22,6 +24,120 @@ def test_content_routes_do_not_serve_database_or_source_paths(
         assert response.status_code in {401, 403, 404}
         assert "Telegram Knowledge Base" not in response.text
         assert "OneDrive" not in response.text
+
+
+def test_taxonomy_and_dictionary_actions_require_authentication(
+    client: TestClient,
+) -> None:
+    actions = (
+        ("/tag-taxonomy/import/preview", {"csrf_token": "invalid"}),
+        (
+            "/tag-taxonomy/import/apply",
+            {"preview_id": "1", "csrf_token": "invalid"},
+        ),
+        (
+            "/tagging/dictionary/preview",
+            {"source_ids": ["1001"], "threshold": "4", "csrf_token": "invalid"},
+        ),
+        (
+            "/tagging/dictionary/apply",
+            {"preview_id": "1", "csrf_token": "invalid"},
+        ),
+    )
+
+    for path, data in actions:
+        response = client.post(path, data=data, follow_redirects=False)
+
+        assert response.status_code == 303
+        assert response.headers["location"] in {"/login", "/setup"}
+
+
+def test_telegram_refresh_requires_authentication_and_does_not_echo_credentials(
+    client: TestClient,
+) -> None:
+    api_hash = "synthetic-api-hash"
+    api_id = "synthetic-api-id"
+    phone = "synthetic-phone-number"
+    code = "synthetic-login-code"
+
+    response = client.post(
+        "/sources/telegram/refresh",
+        data={
+            "api_id": api_id,
+            "api_hash": api_hash,
+            "phone": phone,
+            "code": code,
+            "telegram_source_ids": ["123"],
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] in {"/login", "/setup"}
+    assert api_id not in response.text
+    assert api_hash not in response.text
+    assert phone not in response.text
+    assert code not in response.text
+
+
+def test_authenticated_telegram_refresh_requires_csrf_and_loopback_origin(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/sources").text)
+
+    missing_token = client.post(
+        "/sources/telegram/refresh",
+        data={"telegram_source_ids": ["123"]},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/sources/telegram/refresh",
+        data={"telegram_source_ids": ["123"], "csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert missing_token.status_code == 403
+    assert foreign_origin.status_code == 403
+
+
+def test_dictionary_apply_requires_csrf_and_loopback_origin(
+    client: TestClient,
+) -> None:
+    setup = client.get("/setup")
+    client.post(
+        "/setup",
+        data={
+            "password": "local-only-password",
+            "confirm_password": "local-only-password",
+            "csrf_token": csrf_token(setup.text),
+        },
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    token = csrf_token(client.get("/tags").text)
+
+    missing_token = client.post(
+        "/tagging/dictionary/apply",
+        data={"preview_id": "1"},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    foreign_origin = client.post(
+        "/tagging/dictionary/apply",
+        data={"preview_id": "1", "csrf_token": token},
+        headers={"Origin": "https://evil.invalid"},
+    )
+
+    assert missing_token.status_code == 403
+    assert foreign_origin.status_code == 403
 
 
 def test_login_setup_and_errors_do_not_echo_sentinel_secrets(
@@ -400,7 +516,13 @@ def test_routes_do_not_load_telegram_client(client: TestClient) -> None:
     import sys
 
     before = set(sys.modules)
-    for route in ["/health", "/setup", "/login"]:
+    for route in [
+        "/health",
+        "/setup",
+        "/login",
+        "/sources",
+        "/sources/telegram/refresh",
+    ]:
         client.get(route)
     loaded = set(sys.modules) - before
     assert not any(

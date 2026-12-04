@@ -52,6 +52,7 @@ MVP-04 запускается только на localhost через `scripts/st
 | `src/telegram_knowledge_base/adapters/desktop/` | You are changing local Windows desktop integrations such as native folder dialogs and scheduled tasks |
 | `src/telegram_knowledge_base/adapters/jobs/` | You are changing the serialized local knowledge-processing runner |
 | `src/telegram_knowledge_base/adapters/tagging/` | You are changing the local offline contextual tag engine |
+| `src/telegram_knowledge_base/resources/` | You are changing bundled local taxonomy and dictionary CSV data |
 | `src/telegram_knowledge_base/web/templates/` | You are changing server-rendered pages or fragments |
 | `tests/` | You are adding offline unit or integration tests |
 | `data/` (planned, local runtime data) | You are handling the local database or other persistent user data |

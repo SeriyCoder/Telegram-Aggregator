@@ -81,3 +81,83 @@ def test_hashtag_origin_keeps_manual_origin_when_effective_tags_are_merged() -> 
 
     assert len(merged) == 1
     assert {origin.value for origin in merged[0].origins} == {"manual", "hashtag"}
+
+
+def test_dictionary_scoring_counts_boundary_checked_markers_once() -> None:
+    import telegram_knowledge_base.domain.tagging as tagging
+
+    rule_type = getattr(tagging, "DictionaryTagRule", None)
+    score = getattr(tagging, "score_dictionary_tags", None)
+    assert callable(rule_type), "Dictionary rules must have a typed domain model."
+    assert callable(score), "The domain must expose deterministic dictionary scoring."
+
+    rules = (
+        rule_type(
+            tag_key="bitcoin",
+            tag_name="Биткоин и Ethereum",
+            stem="btc",
+            weight=3,
+            match="whole_word",
+        ),
+        rule_type(
+            tag_key="oil",
+            tag_name="Нефть и газ",
+            stem="газ",
+            weight=1,
+            match="word_start",
+        ),
+    )
+
+    results = score("BTC btcx; BTC, газопровод и магазин", rules)
+
+    assert [(item.tag_key, item.score, item.matched_terms) for item in results] == [
+        ("bitcoin", 3, ("btc",)),
+        ("oil", 1, ("газ",)),
+    ]
+
+
+def test_dictionary_scoring_returns_no_matches_for_empty_text() -> None:
+    import telegram_knowledge_base.domain.tagging as tagging
+
+    rule_type = getattr(tagging, "DictionaryTagRule", None)
+    score = getattr(tagging, "score_dictionary_tags", None)
+    assert callable(rule_type), "Dictionary rules must have a typed domain model."
+    assert callable(score), "The domain must expose deterministic dictionary scoring."
+
+    rule = rule_type(
+        tag_key="bitcoin",
+        tag_name="Биткоин и Ethereum",
+        stem="btc",
+        weight=3,
+        match="whole_word",
+    )
+
+    assert score("", (rule,)) == ()
+
+
+def test_dictionary_scoring_orders_equal_scores_deterministically() -> None:
+    import telegram_knowledge_base.domain.tagging as tagging
+
+    rule_type = getattr(tagging, "DictionaryTagRule", None)
+    score = getattr(tagging, "score_dictionary_tags", None)
+    assert callable(rule_type), "Dictionary rules must have a typed domain model."
+    assert callable(score), "The domain must expose deterministic dictionary scoring."
+
+    rules = (
+        rule_type(
+            tag_key="zeta",
+            tag_name="Zeta",
+            stem="zeta",
+            weight=1,
+            match="whole_word",
+        ),
+        rule_type(
+            tag_key="alpha",
+            tag_name="Alpha",
+            stem="alpha",
+            weight=1,
+            match="whole_word",
+        ),
+    )
+
+    assert [item.tag_key for item in score("zeta alpha", rules)] == ["alpha", "zeta"]

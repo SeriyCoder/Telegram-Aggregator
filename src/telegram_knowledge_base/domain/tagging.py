@@ -3,6 +3,8 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
+from typing import Literal
 
 
 class TagOrigin(StrEnum):
@@ -10,6 +12,25 @@ class TagOrigin(StrEnum):
     RULE = "rule"
     CONTEXT = "context"
     HASHTAG = "hashtag"
+    DICTIONARY = "dictionary"
+
+
+@dataclass(frozen=True, slots=True)
+class DictionaryTagRule:
+    tag_key: str
+    tag_name: str
+    stem: str
+    weight: int
+    match: Literal["word_start", "whole_word"]
+    tag_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DictionaryTagScore:
+    tag_key: str
+    tag_name: str
+    score: int
+    matched_terms: tuple[str, ...]
 
 
 _HASHTAG_URLS = re.compile(r"(?:https?://|www\.|t\.me/)\S+", re.IGNORECASE)
@@ -150,6 +171,55 @@ def preview_context_assignments(
             key=lambda item: (item[0], item[1], item[2]),
         )
     )
+
+
+def score_dictionary_tags(
+    text: str, rules: Iterable[DictionaryTagRule]
+) -> tuple[DictionaryTagScore, ...]:
+    folded_text = unicodedata.normalize("NFKC", text).casefold()
+    scores: dict[str, tuple[str, int, list[str], set[str]]] = {}
+    for rule in rules:
+        stem = " ".join(unicodedata.normalize("NFKC", rule.stem).casefold().split())
+        if not stem or rule.weight not in {1, 3}:
+            raise ValueError("A dictionary rule is invalid.")
+        if rule.match not in {"word_start", "whole_word"}:
+            raise ValueError("A dictionary rule is invalid.")
+        previous = scores.get(rule.tag_key)
+        if previous is None:
+            current: tuple[str, int, list[str], set[str]] = (
+                rule.tag_name,
+                0,
+                [],
+                set(),
+            )
+        else:
+            current = previous
+        tag_name, score, matched_terms, seen = current
+        if stem in seen:
+            continue
+        seen.add(stem)
+        if _dictionary_pattern(stem, rule.match).search(folded_text):
+            matched_terms.append(stem)
+            score += rule.weight
+        scores[rule.tag_key] = (tag_name, score, matched_terms, seen)
+    return tuple(
+        DictionaryTagScore(tag_key, tag_name, score, tuple(matched_terms))
+        for tag_key, (tag_name, score, matched_terms, _) in sorted(
+            scores.items(), key=lambda item: (-item[1][1], item[0])
+        )
+        if score > 0
+    )
+
+
+@lru_cache(maxsize=2048)
+def _dictionary_pattern(stem: str, match: str) -> re.Pattern[str]:
+    if match == "word_start":
+        expression = rf"(?<!\w){re.escape(stem)}\w*"
+    elif match == "whole_word":
+        expression = rf"(?<!\w){re.escape(stem)}(?!\w)"
+    else:
+        raise ValueError("A dictionary rule is invalid.")
+    return re.compile(expression)
 
 
 def assignment_scope_matches(count: int, scope: str) -> bool:

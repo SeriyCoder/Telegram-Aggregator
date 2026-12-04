@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
-from telegram_knowledge_base.domain.tagging import EffectiveTag
+from telegram_knowledge_base.domain.tagging import DictionaryTagRule, EffectiveTag
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,6 +303,66 @@ class TagCatalogEntry:
     aliases: tuple[str, ...] = ()
     groups: tuple[str, ...] = ()
     examples: tuple[TagExample, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TagTaxonomyItem:
+    level1: str
+    level2: str
+    name: str
+    key: str
+    aliases: tuple[str, ...] = ()
+    definition: str = ""
+    level1_key: str = ""
+    level2_key: str = ""
+    level1_id: int | None = None
+    level2_id: int | None = None
+    node_id: int | None = None
+    tag_id: int | None = None
+    canonical_tag_key: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class TagTaxonomyPreviewItem:
+    item: TagTaxonomyItem
+    matching_tags: tuple[Tag, ...] = ()
+    ambiguous: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TagTaxonomySeed:
+    tags: tuple[TagTaxonomyItem, ...]
+    rules: tuple[DictionaryTagRule, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DictionaryTagCandidate:
+    source_id: str
+    message_id: int
+    tag_key: str
+    score: int
+    matched_terms: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DictionaryTagRun:
+    id: int
+    threshold: int
+    source_ids: tuple[str, ...]
+    status: Literal["preview", "applied"]
+    created_at: str
+    applied_at: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DictionaryTagPreview:
+    run_id: int
+    source_id: str
+    message_id: int
+    tag: Tag
+    score: int
+    matched_terms: tuple[str, ...]
+    applied: bool = False
 
 
 @dataclass(frozen=True, slots=True)

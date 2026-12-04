@@ -26,6 +26,25 @@
     <input name="excluded_tags" value="{{ filters.get('excluded_tags', '') }}" placeholder="реклама, спам">
   </label>
   </fieldset>
+  {% if taxonomy_filter_choices %}
+  <fieldset class="feed-filter-taxonomy">
+  <legend>Иерархические теги</legend>
+  <label>Включить области, подразделы или теги (OR)
+    <select name="taxonomy_include" multiple size="4">
+      {% for value, label in taxonomy_filter_choices %}
+      <option value="{{ value }}" {% if value in selected_taxonomy_includes %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Исключить области, подразделы или теги (OR)
+    <select name="taxonomy_exclude" multiple size="4">
+      {% for value, label in taxonomy_filter_choices %}
+      <option value="{{ value }}" {% if value in selected_taxonomy_excludes %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  </fieldset>
+  {% endif %}
   <fieldset class="feed-filter-sources">
   <legend>Источники</legend>
   <label>Источники — включить (OR)
@@ -128,6 +147,7 @@
 <details class="help-panel compact-help coverage-filter-help">
   <summary>Как работают фильтры, теги и история?</summary>
   <p>Внутри каждого списка достаточно одного совпадения; включённые категории пересекаются. Исключённый тег или источник имеет приоритет. Системный чип «Источник: …» выбирает точный Telegram ID и не является пользовательским тегом.</p>
+  {% if taxonomy_filter_choices %}<p>Иерархический выбор области или подраздела разворачивается в конечные теги. Несколько выборов внутри одного списка объединяются через OR; включение и исключение применяются независимо, исключение имеет приоритет.</p>{% endif %}
   <p>Сохранённый фильтр — живая комбинация критериев, а не снимок сборника. Крестик убирает пользовательский тег только с этого поста и подавляет его автоматические причины; явное добавление возвращает ручную отметку.</p>
   <p>«Назад» и «Вперёд» меняют только три последних действия ленты: фильтры, закладки, закрепления и пользовательские теги. Действия в сборниках, правила, каталог и блокировки причин в историю не входят.</p>
 </details>

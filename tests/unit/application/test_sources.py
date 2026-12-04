@@ -92,6 +92,20 @@ def test_resolver_cannot_substitute_a_different_public_channel() -> None:
     assert store.sources == []
 
 
+def test_refresh_uses_only_explicitly_selected_known_public_sources() -> None:
+    available = [
+        Source("123", "public_channel", "Allowed", True, True),
+        Source("456", "private_channel", "Private", True, False),
+        Source("789", "disabled_channel", "Disabled", True, True, False),
+    ]
+
+    selected = source_use_cases.select_refresh_sources(available, ["123"])
+
+    assert selected == [available[0]]
+    with pytest.raises(ValueError):
+        source_use_cases.select_refresh_sources(available, ["999"])
+
+
 def test_source_access_failure_does_not_expose_secrets(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

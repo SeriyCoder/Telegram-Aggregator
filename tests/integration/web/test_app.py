@@ -2659,3 +2659,59 @@ def test_scheduler_folder_picker_adds_folder_and_returns_to_scheduler(
     assert response.headers["location"].startswith("/scheduler")
     saved = Repository(web_database).list_import_directories()
     assert [item.path for item in saved] == [str(folder.resolve())]
+
+
+def test_taxonomy_preview_is_read_only_until_explicit_apply(
+    client: TestClient, web_database: Path
+) -> None:
+    token = _setup_session(client)
+    tags_before = Repository(web_database).list_tags()
+
+    response = client.post(
+        "/tag-taxonomy/import/preview",
+        data={"csrf_token": token},
+        headers=ORIGIN,
+    )
+
+    assert response.status_code == 200
+    assert "Предварительный просмотр таксономии" in response.text
+    assert 'action="/tag-taxonomy/import/apply"' in response.text
+    assert Repository(web_database).list_tags() == tags_before
+
+
+def test_dictionary_preview_does_not_create_assignments_before_confirmation(
+    client: TestClient, web_database: Path
+) -> None:
+    token = _setup_session(client)
+    taxonomy_preview = client.post(
+        "/tag-taxonomy/import/preview",
+        data={"csrf_token": token},
+        headers=ORIGIN,
+    )
+    assert taxonomy_preview.status_code == 200
+    taxonomy_apply = client.post(
+        "/tag-taxonomy/import/apply",
+        data={"csrf_token": token},
+        headers=ORIGIN,
+        follow_redirects=False,
+    )
+    assert taxonomy_apply.status_code == 303
+    with sqlite3.connect(web_database) as connection:
+        assignments_before = connection.execute(
+            "SELECT COUNT(*) FROM tag_assignments"
+        ).fetchone()[0]
+
+    response = client.post(
+        "/tagging/dictionary/preview",
+        data={"source_ids": ["1001"], "threshold": "4", "csrf_token": token},
+        headers=ORIGIN,
+    )
+
+    assert response.status_code == 200
+    assert "Предварительный просмотр словаря" in response.text
+    assert 'action="/tagging/dictionary/apply"' in response.text
+    with sqlite3.connect(web_database) as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM tag_assignments").fetchone()[0]
+            == assignments_before
+        )

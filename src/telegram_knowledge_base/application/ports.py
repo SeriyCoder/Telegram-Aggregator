@@ -3,6 +3,9 @@ from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
 from telegram_knowledge_base.domain.models import (
+    DictionaryTagCandidate,
+    DictionaryTagPreview,
+    DictionaryTagRun,
     FeedHistoryState,
     FilterRule,
     ImportDirectory,
@@ -30,8 +33,11 @@ from telegram_knowledge_base.domain.models import (
     TagPreview,
     TagRule,
     TagSuggestion,
+    TagTaxonomyItem,
+    TagTaxonomySeed,
 )
 from telegram_knowledge_base.domain.tagging import (
+    DictionaryTagRule,
     TagAssignment,
     TaggingPost,
     TagProfile,
@@ -308,6 +314,10 @@ class TaggingStore(Protocol):
 
     def list_tag_blocks(self, source_id: str) -> frozenset[tuple[str, int, int]]: ...
 
+    def list_dictionary_tag_blocks(
+        self, source_id: str
+    ) -> frozenset[tuple[str, int, int]]: ...
+
     def save_tagging_analysis(
         self,
         source_id: str,
@@ -335,6 +345,27 @@ class TaggingStore(Protocol):
         group: str = "",
         review_state: str = "all",
     ) -> list[TagCatalogEntry]: ...
+
+    def list_tag_taxonomy(self) -> tuple[TagTaxonomyItem, ...]: ...
+
+    def apply_tag_taxonomy(self, seed: TagTaxonomySeed) -> int: ...
+
+    def list_tag_dictionary_rules(self) -> tuple[DictionaryTagRule, ...]: ...
+
+    def save_dictionary_tag_preview(
+        self,
+        source_ids: tuple[str, ...],
+        threshold: int,
+        candidates: tuple[DictionaryTagCandidate, ...],
+    ) -> DictionaryTagRun: ...
+
+    def list_dictionary_tag_previews(
+        self, run_id: int
+    ) -> tuple[DictionaryTagPreview, ...]: ...
+
+    def list_dictionary_tag_runs(self) -> tuple[DictionaryTagRun, ...]: ...
+
+    def apply_dictionary_tag_run(self, run_id: int) -> int: ...
 
     def validate_tag_import(self, items: tuple[TagImportItem, ...]) -> None: ...
 

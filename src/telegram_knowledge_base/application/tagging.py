@@ -1,4 +1,7 @@
+import csv
+import io
 import json
+from importlib.resources import files
 from typing import Literal
 
 from telegram_knowledge_base.application.ports import (
@@ -12,6 +15,8 @@ from telegram_knowledge_base.domain.filtering import (
     normalize_tag_key,
 )
 from telegram_knowledge_base.domain.models import (
+    DictionaryTagCandidate,
+    DictionaryTagRun,
     HashtagBackfillReport,
     HashtagBackfillSourceResult,
     Tag,
@@ -21,16 +26,23 @@ from telegram_knowledge_base.domain.models import (
     TagImportItem,
     TagImportPreviewItem,
     TagSuggestion,
+    TagTaxonomyItem,
+    TagTaxonomyPreviewItem,
+    TagTaxonomySeed,
 )
 from telegram_knowledge_base.domain.tagging import (
+    DictionaryTagRule,
     TagAssignment,
     TagSuggestionCandidate,
     assignment_scope_matches,
     preview_context_assignments,
+    score_dictionary_tags,
 )
 
 _MAX_TAG_IMPORT_BYTES = 2 * 1024 * 1024
 _MAX_TAG_IMPORT_ITEMS = 1000
+_TAXONOMY_HEADERS = ("level1", "level2", "tag", "aliases", "definition", "keywords")
+_DICTIONARY_HEADERS = ("tag", "strength", "weight", "stem", "match")
 
 
 class _DuplicateJSONKey(ValueError):
@@ -133,6 +145,206 @@ def preview_tag_catalog_import(
 def confirm_tag_catalog_import(store: TaggingStore, raw_json: str) -> int:
     items = parse_tag_catalog_import(raw_json)
     return store.create_imported_tag_suggestions(items)
+
+
+def parse_tag_taxonomy_seed(taxonomy_csv: str, keywords_csv: str) -> TagTaxonomySeed:
+    taxonomy_rows = _parse_csv(taxonomy_csv, _TAXONOMY_HEADERS)
+    if len(taxonomy_rows) != 64:
+        raise ValueError("The tag taxonomy has an invalid number of entries.")
+
+    tags: list[TagTaxonomyItem] = []
+    tag_names: dict[str, TagTaxonomyItem] = {}
+    level1_names: dict[str, str] = {}
+    level2_names: dict[tuple[str, str], str] = {}
+    used_aliases: set[str] = set()
+    for row in taxonomy_rows:
+        level1 = _required_text(row["level1"])
+        level2 = _required_text(row["level2"])
+        name = _required_text(row["tag"])
+        level1_key = normalize_tag_key(level1)
+        level2_key = normalize_tag_key(level2)
+        tag_key = normalize_tag_key(name)
+        if level1_names.setdefault(level1_key, level1) != level1:
+            raise ValueError("The tag taxonomy contains conflicting area names.")
+        if level2_names.setdefault((level1_key, level2_key), level2) != level2:
+            raise ValueError("The tag taxonomy contains conflicting section names.")
+        if tag_key in tag_names:
+            raise ValueError("The tag taxonomy contains duplicate tag names.")
+        if row["keywords"].strip():
+            raise ValueError("The tag taxonomy contains unsupported keywords.")
+        aliases = tuple(
+            dict.fromkeys(
+                alias.strip() for alias in row["aliases"].split("|") if alias.strip()
+            )
+        )
+        definition = row["definition"].strip()
+        item = TagTaxonomyItem(
+            level1,
+            level2,
+            name,
+            tag_key,
+            aliases,
+            definition,
+            level1_key,
+            level2_key,
+        )
+        for candidate in (name, *aliases):
+            candidate_key = normalize_tag_key(candidate)
+            if candidate_key in used_aliases:
+                raise ValueError("The tag taxonomy contains conflicting aliases.")
+            used_aliases.add(candidate_key)
+        tag_names[tag_key] = item
+        tags.append(item)
+    if len(level1_names) != 9 or len(level2_names) != 26:
+        raise ValueError("The tag taxonomy hierarchy is invalid.")
+
+    rule_rows = _parse_csv(keywords_csv, _DICTIONARY_HEADERS)
+    if len(rule_rows) != 897:
+        raise ValueError("The tag dictionary has an invalid number of rules.")
+    rules: list[DictionaryTagRule] = []
+    seen_rules: set[tuple[str, str]] = set()
+    for row in rule_rows:
+        tag_key = normalize_tag_key(_required_text(row["tag"]))
+        matched_tag = tag_names.get(tag_key)
+        if matched_tag is None:
+            raise ValueError("The tag dictionary references an unknown tag.")
+        strength = row["strength"].strip()
+        try:
+            weight = int(row["weight"])
+        except ValueError:
+            raise ValueError("The tag dictionary contains an invalid weight.") from None
+        if (strength, weight) not in {("strong", 3), ("weak", 1)}:
+            raise ValueError("The tag dictionary contains an invalid strength.")
+        stem = " ".join(normalize_tag_key(_required_text(row["stem"])).split())
+        raw_match = row["match"].strip()
+        if raw_match == "word_start":
+            match: Literal["word_start", "whole_word"] = "word_start"
+        elif raw_match == "whole_word":
+            match = "whole_word"
+        else:
+            raise ValueError("The tag dictionary contains an invalid match mode.")
+        rule_key = (tag_key, stem)
+        if rule_key in seen_rules:
+            raise ValueError("The tag dictionary contains duplicate rules.")
+        seen_rules.add(rule_key)
+        rules.append(
+            DictionaryTagRule(matched_tag.key, matched_tag.name, stem, weight, match)
+        )
+    return TagTaxonomySeed(tuple(tags), tuple(rules))
+
+
+def load_builtin_tag_taxonomy() -> TagTaxonomySeed:
+    resources = files("telegram_knowledge_base").joinpath("resources")
+    taxonomy_csv = resources.joinpath("tag-taxonomy-v1.csv").read_text(encoding="utf-8")
+    keywords_csv = resources.joinpath("tag-keywords-v1.csv").read_text(encoding="utf-8")
+    return parse_tag_taxonomy_seed(taxonomy_csv, keywords_csv)
+
+
+def preview_tag_taxonomy_install(
+    store: TaggingStore, seed: TagTaxonomySeed
+) -> tuple[TagTaxonomyPreviewItem, ...]:
+    existing: dict[str, dict[int, Tag]] = {}
+    for entry in store.list_tag_catalog():
+        for name in (entry.tag.name, *entry.aliases):
+            key = normalize_tag_key(name)
+            existing.setdefault(key, {})[entry.tag.id] = entry.tag
+    matched_items: list[tuple[TagTaxonomyItem, dict[int, Tag]]] = []
+    for item in seed.tags:
+        matches: dict[int, Tag] = {}
+        for name in (item.name, *item.aliases):
+            matches.update(existing.get(normalize_tag_key(name), {}))
+        matched_items.append((item, matches))
+    match_counts: dict[int, int] = {}
+    for _, matches in matched_items:
+        for tag_id in matches:
+            match_counts[tag_id] = match_counts.get(tag_id, 0) + 1
+    preview: list[TagTaxonomyPreviewItem] = []
+    for item, matches in matched_items:
+        ambiguous = len(matches) > 1 or any(
+            match_counts[tag_id] > 1 for tag_id in matches
+        )
+        preview.append(
+            TagTaxonomyPreviewItem(
+                item,
+                tuple(matches[tag_id] for tag_id in sorted(matches)),
+                ambiguous,
+            )
+        )
+    return tuple(preview)
+
+
+def confirm_tag_taxonomy_install(store: TaggingStore, seed: TagTaxonomySeed) -> int:
+    if any(item.ambiguous for item in preview_tag_taxonomy_install(store, seed)):
+        raise ValueError("The taxonomy has ambiguous tag matches.")
+    return store.apply_tag_taxonomy(seed)
+
+
+def preview_dictionary_tagging(
+    store: TaggingStore, source_ids: tuple[str, ...], threshold: int = 4
+) -> DictionaryTagRun:
+    if threshold not in {3, 4}:
+        raise ValueError("The dictionary threshold is invalid.")
+    selected_sources = tuple(
+        dict.fromkeys(
+            source_id.strip() for source_id in source_ids if source_id.strip()
+        )
+    )
+    if not selected_sources:
+        raise ValueError("Select at least one source.")
+    rules = store.list_tag_dictionary_rules()
+    if not rules:
+        raise ValueError("The tag dictionary is not installed.")
+    tag_ids = {rule.tag_key: rule.tag_id for rule in rules if rule.tag_id is not None}
+    if len(tag_ids) != len({rule.tag_key for rule in rules}):
+        raise ValueError("The tag dictionary references an invalid tag.")
+    candidates: list[DictionaryTagCandidate] = []
+    for source_id in selected_sources:
+        posts = store.list_tagging_posts(source_id)
+        blocked = store.list_dictionary_tag_blocks(source_id)
+        for post in posts:
+            scores = score_dictionary_tags(post.text, rules)
+            candidates.extend(
+                DictionaryTagCandidate(
+                    post.source_id,
+                    post.message_id,
+                    score.tag_key,
+                    score.score,
+                    score.matched_terms,
+                )
+                for score in scores
+                if score.score >= threshold
+                and (
+                    post.source_id,
+                    post.message_id,
+                    tag_ids[score.tag_key],
+                )
+                not in blocked
+            )
+    return store.save_dictionary_tag_preview(
+        selected_sources, threshold, tuple(candidates)
+    )
+
+
+def apply_dictionary_tagging(store: TaggingStore, run_id: int) -> int:
+    _positive(run_id, "dictionary run")
+    return store.apply_dictionary_tag_run(run_id)
+
+
+def _parse_csv(raw_csv: str, headers: tuple[str, ...]) -> list[dict[str, str]]:
+    try:
+        if len(raw_csv.encode("utf-8")) > _MAX_TAG_IMPORT_BYTES:
+            raise ValueError("The tag data exceeds the size limit.")
+        reader = csv.DictReader(io.StringIO(raw_csv, newline=""), strict=True)
+        if tuple(reader.fieldnames or ()) != headers:
+            raise ValueError("The tag data has an invalid header.")
+        rows: list[dict[str, str]] = []
+        for row in reader:
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError("The tag data contains an invalid row.")
+            rows.append({key: str(row[key]) for key in headers})
+        return rows
+    except (UnicodeEncodeError, csv.Error):
+        raise ValueError("The tag data is invalid.") from None
 
 
 def get_tag_evidence(

@@ -132,6 +132,7 @@ def test_new_database_starts_with_schedule_off_preview_and_hourly_interval(
     assert settings.frequency is SchedulerFrequency.HOURLY
     assert settings.minimum_confidence == 0.65
     assert settings.minimum_suggestion_coverage == 0.05
+    assert settings.telegram_refresh_enabled is False
 
 
 def test_scheduler_frequencies_are_the_five_presets() -> None:

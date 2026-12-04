@@ -87,13 +87,18 @@ from telegram_knowledge_base.application.sources import (
 )
 from telegram_knowledge_base.application.tagging import (
     analyze_source_tags,
+    apply_dictionary_tagging,
     apply_tagging_run,
     approve_tag_suggestion,
     approve_tag_suggestions,
     confirm_tag_catalog_import,
+    confirm_tag_taxonomy_install,
     get_tag_evidence,
+    load_builtin_tag_taxonomy,
     normalize_color,
+    preview_dictionary_tagging,
     preview_tag_catalog_import,
+    preview_tag_taxonomy_install,
     process_saved_hashtags,
     reject_tag_suggestion,
     reject_tag_suggestions,
@@ -117,6 +122,7 @@ from telegram_knowledge_base.domain.models import (
     SchedulerSettings,
     SourceDeletionSummary,
     TaggingRun,
+    TagTaxonomyItem,
 )
 from telegram_knowledge_base.web.dependencies import (
     AuthenticationRequired,
@@ -413,6 +419,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         selected = query if query is not None else store.get_last_feed_filter()
         page = store.query_posts(selected)
         tags = store.list_tags()
+        taxonomy = store.list_tag_taxonomy()
         sources = store.list_sources()
         known_tag_keys = {tag.key for tag in tags}
         selected_tag_keys = set(selected.tag_keys) | set(selected.excluded_tag_keys)
@@ -433,6 +440,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {
                 "page": page,
                 "tags": tags,
+                "taxonomy_filter_choices": _taxonomy_filter_choices(taxonomy),
+                "selected_taxonomy_includes": request.query_params.getlist(
+                    "taxonomy_include"
+                ),
+                "selected_taxonomy_excludes": request.query_params.getlist(
+                    "taxonomy_exclude"
+                ),
                 "sources": sources,
                 "filters": _feed_filter_values(selected),
                 "feed_query_string": _feed_query_string(selected),
@@ -665,11 +679,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         store: Repository = Depends(authenticated),
     ) -> Response:
-        query = (
-            parse_post_query(_multi_value_mapping(request.query_params.multi_items()))
-            if request.query_params
-            else store.get_last_feed_filter()
-        )
+        if request.query_params:
+            values = _multi_value_mapping(request.query_params.multi_items())
+            values = _expand_taxonomy_filters(values, store.list_tag_taxonomy())
+            query = parse_post_query(values)
+        else:
+            query = store.get_last_feed_filter()
         return feed_response(request, store, query)
 
     @app.post("/feed/filters/apply")
@@ -680,6 +695,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         form = await request.form()
         values = _multi_value_mapping(form.multi_items())
         secure_form(request, _mapping_value(values, "csrf_token"))
+        values = _expand_taxonomy_filters(values, store.list_tag_taxonomy())
         query = parse_post_query(values)
         await run_in_threadpool(apply_feed_filter, store, query)
         return RedirectResponse("/", status_code=303)
@@ -692,6 +708,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         form = await request.form()
         values = _multi_value_mapping(form.multi_items())
         secure_form(request, _mapping_value(values, "csrf_token"))
+        values = _expand_taxonomy_filters(values, store.list_tag_taxonomy())
         query = parse_post_query(values)
         try:
             await run_in_threadpool(
@@ -1163,13 +1180,111 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) from None
         return RedirectResponse("/", status_code=303)
 
+    @app.post("/tag-taxonomy/import/preview")
+    def tag_taxonomy_import_preview(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            seed = load_builtin_tag_taxonomy()
+            request.state.taxonomy_preview = preview_tag_taxonomy_install(store, seed)
+        except (OSError, UnicodeError, ValueError):
+            raise HTTPException(
+                status_code=500, detail="The local taxonomy could not be loaded."
+            ) from None
+        return tags_get(request, store)
+
+    @app.post("/tag-taxonomy/import/apply")
+    def tag_taxonomy_import_apply(
+        request: Request,
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            confirm_tag_taxonomy_install(store, load_builtin_tag_taxonomy())
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="The taxonomy could not be applied."
+            ) from None
+        return RedirectResponse("/tags?view=all&taxonomy=installed", status_code=303)
+
+    @app.post("/tagging/dictionary/preview")
+    def dictionary_tagging_preview(
+        request: Request,
+        source_ids: list[str] | None = Form(None),
+        threshold: int = Form(4),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                run = preview_dictionary_tagging(
+                    store, tuple(source_ids or ()), threshold
+                )
+        except AccountInUse:
+            raise HTTPException(
+                status_code=409, detail="Knowledge processing is already running."
+            ) from None
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="The dictionary preview could not be created."
+            ) from None
+        request.state.view = "assignments"
+        request.state.dictionary_run = run
+        request.state.selected_sources = list(run.source_ids)
+        return tags_get(request, store)
+
+    @app.post("/tagging/dictionary/apply")
+    def dictionary_tagging_apply(
+        request: Request,
+        preview_id: int = Form(),
+        csrf_token: str | None = Form(None),
+        store: Repository = Depends(authenticated),
+    ) -> Response:
+        secure_form(request, csrf_token)
+        try:
+            with AccountLock(current.data_dir / "inbox-import.lock"):
+                run = next(
+                    (
+                        item
+                        for item in store.list_dictionary_tag_runs()
+                        if item.id == preview_id
+                    ),
+                    None,
+                )
+                if run is None:
+                    raise ValueError("The selected dictionary run does not exist.")
+                apply_dictionary_tagging(store, preview_id)
+        except AccountInUse:
+            raise HTTPException(
+                status_code=409, detail="Knowledge processing is already running."
+            ) from None
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="The dictionary run could not be applied."
+            ) from None
+        source_query = urlencode([("source", item) for item in run.source_ids])
+        target = (
+            f"/tags?view=assignments&dictionary_run={preview_id}&dictionary_applied=1"
+        )
+        if source_query:
+            target = f"{target}&{source_query}"
+        return RedirectResponse(
+            target,
+            status_code=303,
+        )
+
     @app.get("/tags", response_class=HTMLResponse)
     def tags_get(
         request: Request, store: Repository = Depends(authenticated)
     ) -> Response:
         all_tags = store.list_tags()
         sources = store.list_sources()
-        view = request.query_params.get("view", "all")
+        view = request.query_params.get("view", getattr(request.state, "view", "all"))
         if view not in {"all", "mine", "suggestions", "rejected", "assignments"}:
             view = "all"
         hashtag_report = None
@@ -1179,7 +1294,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ):
             hashtag_report = app.state.last_hashtag_report
             app.state.last_hashtag_report = None
-        selected_sources = request.query_params.getlist("source")
+        selected_sources = request.query_params.getlist("source") or list(
+            getattr(request.state, "selected_sources", ())
+        )
         if not selected_sources and len(sources) == 1:
             selected_sources = [sources[0].telegram_id]
         selected_set = set(selected_sources)
@@ -1194,6 +1311,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             query=catalog_query,
             group=catalog_group,
             review_state=review_state,
+        )
+        taxonomy = store.list_tag_taxonomy()
+        taxonomy_level1 = request.query_params.get("taxonomy_level1", "")
+        taxonomy_level1_options = sorted({item.level1 for item in taxonomy})
+        if taxonomy_level1 not in taxonomy_level1_options:
+            taxonomy_level1 = ""
+        taxonomy_level2_options = sorted(
+            {
+                item.level2
+                for item in taxonomy
+                if not taxonomy_level1 or item.level1 == taxonomy_level1
+            }
+        )
+        taxonomy_level2 = request.query_params.get("taxonomy_level2", "")
+        if taxonomy_level2 not in taxonomy_level2_options:
+            taxonomy_level2 = ""
+        taxonomy_tag_options = tuple(
+            item
+            for item in taxonomy
+            if (not taxonomy_level1 or item.level1 == taxonomy_level1)
+            and (not taxonomy_level2 or item.level2 == taxonomy_level2)
+        )
+        taxonomy_tag_key = request.query_params.get("taxonomy_tag", "")
+        if taxonomy_tag_key and not any(
+            item.key == taxonomy_tag_key for item in taxonomy_tag_options
+        ):
+            taxonomy_tag_key = ""
+        taxonomy_query = request.query_params.get("taxonomy_query", "").strip()
+        taxonomy_search_key = taxonomy_query.casefold()
+        taxonomy_display = tuple(
+            item
+            for item in taxonomy_tag_options
+            if not taxonomy_search_key
+            or any(
+                taxonomy_search_key in value.casefold()
+                for value in (
+                    item.level1,
+                    item.level2,
+                    item.name,
+                    *item.aliases,
+                    item.definition,
+                )
+            )
+        )
+        taxonomy_preview = getattr(request.state, "taxonomy_preview", ())
+        dictionary_run = getattr(request.state, "dictionary_run", None)
+        if dictionary_run is None:
+            raw_dictionary_run = request.query_params.get("dictionary_run", "")
+            if raw_dictionary_run.isdecimal():
+                dictionary_run = next(
+                    (
+                        run
+                        for run in store.list_dictionary_tag_runs()
+                        if run.id == int(raw_dictionary_run)
+                    ),
+                    None,
+                )
+        dictionary_previews = (
+            store.list_dictionary_tag_previews(dictionary_run.id)
+            if dictionary_run is not None
+            else ()
         )
         rules = (
             {tag.id: store.list_tag_rules(tag.id) for tag in all_tags}
@@ -1321,6 +1499,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "catalog_query": catalog_query,
                 "catalog_group": catalog_group,
                 "review_state": review_state,
+                "taxonomy": taxonomy,
+                "taxonomy_level1_options": taxonomy_level1_options,
+                "taxonomy_level2_options": taxonomy_level2_options,
+                "taxonomy_tag_options": taxonomy_tag_options,
+                "taxonomy_display": taxonomy_display,
+                "taxonomy_level1": taxonomy_level1,
+                "taxonomy_level2": taxonomy_level2,
+                "taxonomy_tag_key": taxonomy_tag_key,
+                "taxonomy_query": taxonomy_query,
+                "taxonomy_installed": (
+                    request.query_params.get("taxonomy") == "installed"
+                ),
+                "taxonomy_preview": taxonomy_preview,
+                "dictionary_run": dictionary_run,
+                "dictionary_sources": (
+                    dictionary_run.source_ids
+                    if dictionary_run is not None
+                    else selected_sources
+                ),
+                "dictionary_previews": dictionary_previews,
+                "dictionary_applied": (
+                    request.query_params.get("dictionary_applied") == "1"
+                ),
                 "rules": rules,
                 "sources": sources,
                 "suggestions": suggestions,
@@ -2474,6 +2675,75 @@ def _multi_value_mapping(
         key: values[0] if len(values) == 1 else tuple(values)
         for key, values in grouped.items()
     }
+
+
+def _taxonomy_filter_choices(
+    taxonomy: tuple[TagTaxonomyItem, ...],
+) -> tuple[tuple[str, str], ...]:
+    choices: dict[str, str] = {}
+    for item in taxonomy:
+        if item.level1_id is not None:
+            choices[f"area:{item.level1_id}"] = f"Область: {item.level1}"
+        if item.level2_id is not None:
+            choices[f"section:{item.level2_id}"] = (
+                f"Подраздел: {item.level1} → {item.level2}"
+            )
+        if item.canonical_tag_key:
+            choices[f"tag:{item.canonical_tag_key}"] = f"Тег: {item.name}"
+    return tuple(sorted(choices.items(), key=lambda item: (item[1], item[0])))
+
+
+def _expand_taxonomy_filters(
+    values: dict[str, str | tuple[str, ...]],
+    taxonomy: tuple[TagTaxonomyItem, ...],
+) -> dict[str, str | tuple[str, ...]]:
+    expanded = dict(values)
+    for selection_name, tag_field in (
+        ("taxonomy_include", "tags"),
+        ("taxonomy_exclude", "excluded_tags"),
+    ):
+        raw_selections = expanded.get(selection_name, ())
+        selections = (
+            (raw_selections,) if isinstance(raw_selections, str) else raw_selections
+        )
+        selected_keys: list[str] = []
+        for selection in selections:
+            kind, separator, identifier = selection.partition(":")
+            if not separator:
+                raise ValueError("The taxonomy filter is invalid.")
+            if kind == "area":
+                if not identifier.isdecimal():
+                    raise ValueError("The taxonomy filter is invalid.")
+                matches = [
+                    item for item in taxonomy if item.level1_id == int(identifier)
+                ]
+            elif kind == "section":
+                if not identifier.isdecimal():
+                    raise ValueError("The taxonomy filter is invalid.")
+                matches = [
+                    item for item in taxonomy if item.level2_id == int(identifier)
+                ]
+            elif kind == "tag":
+                matches = [
+                    item for item in taxonomy if item.canonical_tag_key == identifier
+                ]
+            else:
+                raise ValueError("The taxonomy filter is invalid.")
+            if not matches:
+                raise ValueError("The taxonomy filter is unavailable.")
+            selected_keys.extend(item.canonical_tag_key for item in matches)
+
+        if selected_keys:
+            raw_tags = expanded.get(tag_field, "")
+            existing_tags = [raw_tags] if isinstance(raw_tags, str) else list(raw_tags)
+            parts = [
+                part.strip()
+                for value in existing_tags
+                for part in value.split(",")
+                if part.strip()
+            ]
+            expanded[tag_field] = ", ".join(dict.fromkeys((*parts, *selected_keys)))
+    return expanded
 
 
 def _mapping_value(values: dict[str, str | tuple[str, ...]], name: str) -> str:

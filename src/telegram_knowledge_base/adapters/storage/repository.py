@@ -18,6 +18,9 @@ from telegram_knowledge_base.domain.filtering import (
     validate_query,
 )
 from telegram_knowledge_base.domain.models import (
+    DictionaryTagCandidate,
+    DictionaryTagPreview,
+    DictionaryTagRun,
     ExportImportRecord,
     FeedHistoryState,
     FilterRule,
@@ -55,8 +58,11 @@ from telegram_knowledge_base.domain.models import (
     TagPreview,
     TagRule,
     TagSuggestion,
+    TagTaxonomyItem,
+    TagTaxonomySeed,
 )
 from telegram_knowledge_base.domain.tagging import (
+    DictionaryTagRule,
     TagAssignment,
     TaggingPost,
     TagOrigin,
@@ -949,6 +955,347 @@ class Repository:
                 )
             )
         return entries
+
+    def list_tag_taxonomy(self) -> tuple[TagTaxonomyItem, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT area.id, area.name, area.key, section.id, section.name, "
+                "section.key, leaf.id, leaf.name, leaf.key, leaf.definition, "
+                "tags.id, tags.key "
+                "FROM tag_taxonomy_nodes AS leaf "
+                "JOIN tag_taxonomy_nodes AS section ON section.id = leaf.parent_id "
+                "JOIN tag_taxonomy_nodes AS area ON area.id = section.parent_id "
+                "JOIN tags ON tags.id = leaf.tag_id "
+                "WHERE leaf.level = 3 ORDER BY area.key, section.key, leaf.key"
+            ).fetchall()
+            aliases = connection.execute(
+                "SELECT tag_id, name, key FROM tag_aliases ORDER BY tag_id, id"
+            ).fetchall()
+        alias_map: dict[int, list[str]] = {}
+        canonical_keys: dict[int, str] = {int(row[10]): str(row[11]) for row in rows}
+        for tag_id, name, key in aliases:
+            tag = int(tag_id)
+            if canonical_keys.get(tag) != str(key):
+                alias_map.setdefault(tag, []).append(str(name))
+        return tuple(
+            TagTaxonomyItem(
+                str(row[1]),
+                str(row[4]),
+                str(row[7]),
+                str(row[8]),
+                tuple(alias_map.get(int(row[10]), ())),
+                str(row[9]),
+                str(row[2]),
+                str(row[5]),
+                int(row[0]),
+                int(row[3]),
+                int(row[6]),
+                int(row[10]),
+                str(row[11]),
+            )
+            for row in rows
+        )
+
+    def apply_tag_taxonomy(
+        self,
+        seed: TagTaxonomySeed,
+    ) -> int:
+        now = _utc_now()
+        created_tags = 0
+        try:
+            with self._connection() as connection, connection:
+                tag_ids: dict[str, int] = {}
+                for item in seed.tags:
+                    candidate_keys = tuple(
+                        dict.fromkeys(
+                            normalize_tag_key(name)
+                            for name in (item.name, *item.aliases)
+                        )
+                    )
+                    placeholders = ", ".join("?" for _ in candidate_keys)
+                    rows = connection.execute(
+                        "SELECT id FROM tags WHERE key IN ("
+                        + placeholders
+                        + ") UNION SELECT tag_id FROM tag_aliases WHERE key IN ("
+                        + placeholders
+                        + ")",
+                        (*candidate_keys, *candidate_keys),
+                    ).fetchall()
+                    matches = {int(row[0]) for row in rows}
+                    if len(matches) > 1:
+                        raise ValueError("The taxonomy has ambiguous tag matches.")
+                    if matches:
+                        tag_id = next(iter(matches))
+                    else:
+                        cursor = connection.execute(
+                            "INSERT INTO tags "
+                            "(name, key, color, definition, updated_at) "
+                            "VALUES (?, ?, NULL, ?, ?)",
+                            (item.name, item.key, item.definition, now),
+                        )
+                        tag_id = self._insert_id(cursor)
+                        created_tags += 1
+                    tag_ids[item.key] = tag_id
+                    canonical = connection.execute(
+                        "SELECT key FROM tags WHERE id = ?", (tag_id,)
+                    ).fetchone()
+                    if canonical is None:
+                        raise sqlite3.DatabaseError("Could not read the taxonomy tag.")
+                    for alias in (item.name, *item.aliases):
+                        alias_key = normalize_tag_key(alias)
+                        if alias_key != str(canonical[0]):
+                            self._insert_tag_alias(connection, tag_id, alias, alias_key)
+
+                    area_id = self._upsert_taxonomy_node(
+                        connection, 1, None, item.level1, item.level1_key, "", None
+                    )
+                    section_id = self._upsert_taxonomy_node(
+                        connection,
+                        2,
+                        area_id,
+                        item.level2,
+                        item.level2_key,
+                        "",
+                        None,
+                    )
+                    self._upsert_taxonomy_node(
+                        connection,
+                        3,
+                        section_id,
+                        item.name,
+                        item.key,
+                        item.definition,
+                        tag_id,
+                    )
+
+                for rule in seed.rules:
+                    rule_tag_id = tag_ids.get(rule.tag_key)
+                    if rule_tag_id is None:
+                        raise ValueError(
+                            "The tag dictionary references an unknown tag."
+                        )
+                    existing = connection.execute(
+                        "SELECT strength, weight, match FROM tag_dictionary_rules "
+                        "WHERE tag_id = ? AND stem = ?",
+                        (rule_tag_id, rule.stem),
+                    ).fetchone()
+                    strength = "strong" if rule.weight == 3 else "weak"
+                    if existing is not None:
+                        if tuple(existing) != (strength, rule.weight, rule.match):
+                            raise ValueError(
+                                "The installed dictionary rule conflicts with the seed."
+                            )
+                        continue
+                    connection.execute(
+                        "INSERT INTO tag_dictionary_rules "
+                        "(tag_id, stem, strength, weight, match) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (
+                            rule_tag_id,
+                            rule.stem,
+                            strength,
+                            rule.weight,
+                            rule.match,
+                        ),
+                    )
+            return created_tags
+        except sqlite3.IntegrityError:
+            raise ValueError("The taxonomy conflicts with the tag catalog.") from None
+
+    def list_tag_dictionary_rules(self) -> tuple[DictionaryTagRule, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT tags.key, tags.name, rules.stem, rules.weight, "
+                "rules.match, tags.id FROM tag_dictionary_rules AS rules "
+                "JOIN tags ON tags.id = rules.tag_id "
+                "ORDER BY tags.key, rules.stem"
+            ).fetchall()
+        return tuple(
+            DictionaryTagRule(
+                str(row[0]),
+                str(row[1]),
+                str(row[2]),
+                int(row[3]),
+                cast(Literal["word_start", "whole_word"], row[4]),
+                int(row[5]),
+            )
+            for row in rows
+        )
+
+    def save_dictionary_tag_preview(
+        self,
+        source_ids: tuple[str, ...],
+        threshold: int,
+        candidates: tuple[DictionaryTagCandidate, ...],
+    ) -> DictionaryTagRun:
+        selected_sources = tuple(dict.fromkeys(source_ids))
+        if not selected_sources or threshold not in {3, 4}:
+            raise ValueError("The dictionary preview settings are invalid.")
+        now = _utc_now()
+        with self._connection() as connection, connection:
+            source_rows = connection.execute(
+                "SELECT telegram_id, id FROM sources WHERE telegram_id IN ("
+                + ", ".join("?" for _ in selected_sources)
+                + ")",
+                selected_sources,
+            ).fetchall()
+            source_map = {str(row[0]): int(row[1]) for row in source_rows}
+            if set(source_map) != set(selected_sources):
+                raise ValueError("One or more selected sources do not exist.")
+            cursor = connection.execute(
+                "INSERT INTO dictionary_tag_runs "
+                "(threshold, source_ids, status, created_at) "
+                "VALUES (?, ?, 'preview', ?)",
+                (threshold, json.dumps(selected_sources), now),
+            )
+            run_id = self._insert_id(cursor)
+            tag_map = (
+                {
+                    str(row[0]): int(row[1])
+                    for row in connection.execute(
+                        "SELECT key, id FROM tags WHERE key IN ("
+                        + ", ".join("?" for _ in {item.tag_key for item in candidates})
+                        + ")",
+                        tuple(sorted({item.tag_key for item in candidates})),
+                    ).fetchall()
+                }
+                if candidates
+                else {}
+            )
+            for candidate in candidates:
+                source_db_id = source_map.get(candidate.source_id)
+                tag_id = tag_map.get(candidate.tag_key)
+                if (
+                    source_db_id is None
+                    or tag_id is None
+                    or candidate.score < threshold
+                    or not candidate.matched_terms
+                ):
+                    raise ValueError("The dictionary preview contains an invalid item.")
+                connection.execute(
+                    "INSERT INTO dictionary_tag_previews "
+                    "(run_id, source_id, message_id, tag_id, score, matched_terms) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        run_id,
+                        source_db_id,
+                        candidate.message_id,
+                        tag_id,
+                        candidate.score,
+                        json.dumps(candidate.matched_terms, ensure_ascii=False),
+                    ),
+                )
+        return DictionaryTagRun(run_id, threshold, selected_sources, "preview", now)
+
+    def list_dictionary_tag_previews(
+        self, run_id: int
+    ) -> tuple[DictionaryTagPreview, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT previews.run_id, sources.telegram_id, previews.message_id, "
+                "tags.id, tags.name, tags.key, tags.color, tags.definition, "
+                "tags.verified, previews.score, previews.matched_terms, "
+                "previews.applied_at "
+                "FROM dictionary_tag_previews AS previews "
+                "JOIN sources ON sources.id = previews.source_id "
+                "JOIN tags ON tags.id = previews.tag_id "
+                "WHERE previews.run_id = ? "
+                "ORDER BY previews.score DESC, sources.telegram_id, "
+                "previews.message_id, tags.key",
+                (run_id,),
+            ).fetchall()
+        return tuple(
+            DictionaryTagPreview(
+                int(row[0]),
+                str(row[1]),
+                int(row[2]),
+                Tag(
+                    int(row[3]),
+                    str(row[4]),
+                    str(row[5]),
+                    row[6],
+                    str(row[7]),
+                    bool(row[8]),
+                ),
+                int(row[9]),
+                tuple(str(term) for term in json.loads(str(row[10]))),
+                row[11] is not None,
+            )
+            for row in rows
+        )
+
+    def list_dictionary_tag_runs(self) -> tuple[DictionaryTagRun, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, threshold, source_ids, status, created_at, applied_at "
+                "FROM dictionary_tag_runs ORDER BY created_at DESC, id DESC"
+            ).fetchall()
+        runs: list[DictionaryTagRun] = []
+        for row in rows:
+            source_ids = json.loads(str(row[2]))
+            if not isinstance(source_ids, list) or not all(
+                isinstance(source_id, str) for source_id in source_ids
+            ):
+                raise sqlite3.DatabaseError("The dictionary run record is invalid.")
+            runs.append(
+                DictionaryTagRun(
+                    int(row[0]),
+                    int(row[1]),
+                    tuple(source_ids),
+                    cast(Literal["preview", "applied"], row[3]),
+                    str(row[4]),
+                    str(row[5]) if row[5] is not None else None,
+                )
+            )
+        return tuple(runs)
+
+    def apply_dictionary_tag_run(self, run_id: int) -> int:
+        now = _utc_now()
+        with self._connection() as connection, connection:
+            run = connection.execute(
+                "SELECT status FROM dictionary_tag_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if run is None:
+                raise ValueError("The selected dictionary run does not exist.")
+            if run[0] == "applied":
+                return 0
+            rows = connection.execute(
+                "SELECT previews.source_id, previews.message_id, previews.tag_id, "
+                "overrides.tag_id, suppressions.tag_id "
+                "FROM dictionary_tag_previews AS previews "
+                "LEFT JOIN tag_review_overrides AS overrides "
+                "ON overrides.source_id = previews.source_id "
+                "AND overrides.message_id = previews.message_id "
+                "AND overrides.tag_id = previews.tag_id AND overrides.blocked = 1 "
+                "LEFT JOIN feed_tag_suppressions AS suppressions "
+                "ON suppressions.source_id = previews.source_id "
+                "AND suppressions.message_id = previews.message_id "
+                "AND suppressions.tag_id = previews.tag_id "
+                "WHERE previews.run_id = ? AND previews.applied_at IS NULL",
+                (run_id,),
+            ).fetchall()
+            applied = 0
+            for source_id, message_id, tag_id, blocked_tag, suppressed_tag in rows:
+                if blocked_tag is None and suppressed_tag is None:
+                    cursor = connection.execute(
+                        "INSERT OR IGNORE INTO tag_assignments "
+                        "(source_id, message_id, tag_id, origin, dictionary_run_id, "
+                        "created_at) VALUES (?, ?, ?, 'dictionary', ?, ?)",
+                        (source_id, message_id, tag_id, run_id, now),
+                    )
+                    applied += cursor.rowcount
+                    connection.execute(
+                        "UPDATE dictionary_tag_previews SET applied_at = ? "
+                        "WHERE run_id = ? AND source_id = ? AND message_id = ? "
+                        "AND tag_id = ?",
+                        (now, run_id, source_id, message_id, tag_id),
+                    )
+            connection.execute(
+                "UPDATE dictionary_tag_runs SET status = 'applied', "
+                "applied_at = COALESCE(applied_at, ?) WHERE id = ?",
+                (now, run_id),
+            )
+            return applied
 
     def list_tag_groups(self) -> list[str]:
         with self._connection() as connection:
@@ -2275,6 +2622,24 @@ class Repository:
                 "JOIN sources ON sources.id = overrides.source_id "
                 "WHERE sources.telegram_id = ? AND overrides.blocked = 1",
                 (source_id,),
+            ).fetchall()
+        return frozenset((source_id, int(row[0]), int(row[1])) for row in rows)
+
+    def list_dictionary_tag_blocks(
+        self, source_id: str
+    ) -> frozenset[tuple[str, int, int]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT blocked.message_id, blocked.tag_id "
+                "FROM tag_review_overrides AS blocked "
+                "JOIN sources ON sources.id = blocked.source_id "
+                "WHERE sources.telegram_id = ? AND blocked.blocked = 1 "
+                "UNION "
+                "SELECT suppressed.message_id, suppressed.tag_id "
+                "FROM feed_tag_suppressions AS suppressed "
+                "JOIN sources ON sources.id = suppressed.source_id "
+                "WHERE sources.telegram_id = ?",
+                (source_id, source_id),
             ).fetchall()
         return frozenset((source_id, int(row[0]), int(row[1])) for row in rows)
 
@@ -3752,6 +4117,43 @@ class Repository:
             "INSERT OR IGNORE INTO tag_aliases (tag_id, name, key) VALUES (?, ?, ?)",
             (tag_id, name, key),
         )
+
+    @staticmethod
+    def _upsert_taxonomy_node(
+        connection: sqlite3.Connection,
+        level: int,
+        parent_id: int | None,
+        name: str,
+        key: str,
+        definition: str,
+        tag_id: int | None,
+    ) -> int:
+        if parent_id is None:
+            row = connection.execute(
+                "SELECT id, name, tag_id FROM tag_taxonomy_nodes "
+                "WHERE level = ? AND parent_id IS NULL AND key = ?",
+                (level, key),
+            ).fetchone()
+        else:
+            row = connection.execute(
+                "SELECT id, name, tag_id FROM tag_taxonomy_nodes "
+                "WHERE level = ? AND parent_id = ? AND key = ?",
+                (level, parent_id, key),
+            ).fetchone()
+        if row is not None:
+            if (
+                str(row[1]) != name
+                or (int(row[2]) if row[2] is not None else None) != tag_id
+            ):
+                raise ValueError("The installed taxonomy node conflicts with the seed.")
+            return int(row[0])
+        cursor = connection.execute(
+            "INSERT INTO tag_taxonomy_nodes "
+            "(level, parent_id, name, key, definition, tag_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (level, parent_id, name, key, definition, tag_id),
+        )
+        return Repository._insert_id(cursor)
 
     @staticmethod
     def _find_tag_by_key(connection: sqlite3.Connection, key: str) -> Tag | None:

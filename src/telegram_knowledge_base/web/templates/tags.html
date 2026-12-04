@@ -12,13 +12,13 @@
 {% macro tab_url(target) -%}
 /tags?view={{ target }}{% for source_id in selected_sources %}&amp;source={{ source_id|urlencode }}{% endfor %}
 {%- endmacro %}
-{% macro source_fields() -%}
+{% macro source_fields(selected=selected_sources) -%}
 <fieldset>
   <legend>Источники</legend>
   <div class="source-options">
     {% for source in sources %}
     <label class="check-row">
-      <input type="checkbox" name="source_ids" value="{{ source.telegram_id }}" {% if source.telegram_id in selected_sources %}checked{% endif %}>
+      <input type="checkbox" name="source_ids" value="{{ source.telegram_id }}" {% if source.telegram_id in selected %}checked{% endif %}>
       {{ source.title }}
     </label>
     {% endfor %}
@@ -77,6 +77,119 @@
   <a class="button {% if view == 'rejected' %}{% else %}secondary{% endif %}" href="{{ tab_url('rejected') }}">Отклонённые</a>
   <a class="button {% if view == 'assignments' %}{% else %}secondary{% endif %}" href="{{ tab_url('assignments') }}">Назначения постам</a>
 </nav>
+
+{% if view == "all" %}
+<section class="panel taxonomy-panel" id="taxonomy">
+  <div class="section-heading">
+    <div>
+      <p class="eyebrow">Общий справочник</p>
+      <h2>Таксономия тегов</h2>
+    </div>
+    <details class="help-panel">
+      <summary>Как устроена таксономия?</summary>
+      <p>Локальный каталог содержит три уровня: область, подраздел и конечный тег. Установка добавляет дерево, правила словаря и только недостающие теги; она не назначает теги публикациям и не меняет существующие определения, aliases, цвета или группы.</p>
+      <p>Сначала просмотрите совпадения. Однозначное совпадение переиспользует существующий тег после подтверждения. Если один пункт совпал с несколькими тегами, применение блокируется, чтобы не объединить их автоматически.</p>
+    </details>
+  </div>
+  {% if taxonomy_installed %}
+  <p class="notice" role="status">Таксономия установлена. Назначения публикациям не создавались.</p>
+  {% endif %}
+  <form method="post" action="/tag-taxonomy/import/preview">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Проверить локальный каталог</button>
+  </form>
+  {% if taxonomy_preview %}
+  <div class="taxonomy-preview">
+    <h3>Предварительный просмотр таксономии</h3>
+    <p>{{ taxonomy_preview|length }} конечных тегов; проверьте совпадения. До подтверждения изменения не сохранены.</p>
+    <ul class="taxonomy-preview-list">
+      {% for preview_item in taxonomy_preview %}
+      <li>
+        <strong>{{ preview_item.item.level1 }} → {{ preview_item.item.level2 }} → {{ preview_item.item.name }}</strong>
+        {% if preview_item.matching_tags %}
+        <span> · совпадения: {% for tag in preview_item.matching_tags %}{{ tag.name }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
+        {% else %}
+        <span class="muted"> · новый тег</span>
+        {% endif %}
+        {% if preview_item.ambiguous %}<strong class="danger"> · неоднозначно; сначала устраните конфликт в каталоге тегов</strong>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% set ambiguous_taxonomy = namespace(found=false) %}
+    {% for preview_item in taxonomy_preview %}
+    {% if preview_item.ambiguous %}{% set ambiguous_taxonomy.found = true %}{% endif %}
+    {% endfor %}
+    {% if not ambiguous_taxonomy.found %}
+    <form method="post" action="/tag-taxonomy/import/apply">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Подтвердить установку таксономии</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+  <div class="taxonomy-browser">
+    <h3>Установленное дерево</h3>
+    <form class="taxonomy-filter" method="get" action="/tags">
+      <input type="hidden" name="view" value="all">
+      <label>Область
+        <select name="taxonomy_level1" {% if not taxonomy %}disabled{% endif %}>
+          <option value="">Все области</option>
+          {% for area in taxonomy_level1_options %}
+          <option value="{{ area }}" {% if taxonomy_level1 == area %}selected{% endif %}>{{ area }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Подраздел
+        <select name="taxonomy_level2" {% if not taxonomy %}disabled{% endif %}>
+          <option value="">Все подразделы</option>
+          {% for section in taxonomy_level2_options %}
+          <option value="{{ section }}" {% if taxonomy_level2 == section %}selected{% endif %}>{{ section }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Конечный тег
+        <select name="taxonomy_tag" {% if not taxonomy %}disabled{% endif %}>
+          <option value="">Все конечные теги</option>
+          {% for item in taxonomy_tag_options %}
+          <option value="{{ item.key }}" {% if taxonomy_tag_key == item.key %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Поиск в названиях и aliases
+        <input type="search" name="taxonomy_query" value="{{ taxonomy_query }}" {% if not taxonomy %}disabled{% endif %}>
+      </label>
+      <button type="submit" {% if not taxonomy %}disabled{% endif %}>Показать</button>
+    </form>
+    {% if taxonomy %}
+    <div class="taxonomy-tree">
+      {% for area in taxonomy_display|groupby("level1") %}
+      <section>
+        <h4>{{ area.grouper }}</h4>
+        {% for section in area.list|groupby("level2") %}
+        <div class="taxonomy-section">
+          <h5>{{ section.grouper }}</h5>
+          <ul>
+            {% for item in section.list %}
+            <li>
+              <strong>{{ item.name }}</strong>
+              {% if item.aliases %}<span class="muted"> · aliases: {{ item.aliases|join(", ") }}</span>{% endif %}
+              {% if item.definition %}<p class="muted">{{ item.definition }}</p>{% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endfor %}
+      </section>
+      {% else %}
+      <p class="muted">По заданным условиям теги не найдены.</p>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">Таксономия ещё не установлена. Проверка выше ничего не изменяет.</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
 
 {% if view != "assignments" %}
 <section class="panel tags-workshop">
@@ -159,6 +272,61 @@
     {{ source_fields() }}
     <button type="submit" {% if not sources %}disabled{% endif %}>Найти хештеги в сохранённых постах</button>
   </form>
+</section>
+<section class="panel dictionary-tagging" id="dictionary-tagging">
+  <div class="section-heading">
+    <div>
+      <p class="eyebrow">Локальная классификация</p>
+      <h2>Проверить публикации по словарю</h2>
+    </div>
+    <details class="help-panel">
+      <summary>Как работает словарная проверка?</summary>
+      <p>Для выбранных источников программа ищет совпадения с локальными маркерами установленной таксономии. Сильный маркер даёт 3 балла, слабый — 1; каждый уникальный маркер учитывается один раз на публикацию.</p>
+      <p>Порог 4 — основной, 3 — более мягкий. Балл и список совпавших маркеров являются объяснимой эвристикой, а не вероятностью правильной классификации. Preview сохраняется отдельно; назначения появятся только после отдельного подтверждения. Блокировки тегов соблюдаются, другие provenance не заменяются.</p>
+      <p>Проверка читает только уже сохранённые публикации и не обращается к Telegram, Gemini или сети. Автоматический запуск по расписанию не выполняется.</p>
+    </details>
+  </div>
+  <form class="analysis-form" method="post" action="/tagging/dictionary/preview">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ source_fields(dictionary_sources) }}
+    <label>Минимальный балл
+      <select name="threshold">
+        <option value="4" {% if not dictionary_run or dictionary_run.threshold == 4 %}selected{% endif %}>4 · основной</option>
+        <option value="3" {% if dictionary_run and dictionary_run.threshold == 3 %}selected{% endif %}>3 · мягкий</option>
+      </select>
+    </label>
+    <button type="submit" {% if not sources %}disabled{% endif %}>Создать preview словаря</button>
+  </form>
+  {% if dictionary_run %}
+  <div class="dictionary-preview" role="status">
+    <h3>Предварительный просмотр словаря</h3>
+    <p>Порог: {{ dictionary_run.threshold }} балла. Назначений до подтверждения не создано.</p>
+    {% if dictionary_previews %}
+    <ul class="dictionary-preview-list">
+      {% for item in dictionary_previews %}
+      <li>
+        <strong>{{ item.tag.name }}</strong> · {{ item.score }} балла · источник {{ item.source_id }}, публикация {{ item.message_id }}
+        <details>
+          <summary>Совпавшие маркеры ({{ item.matched_terms|length }})</summary>
+          <p>{{ item.matched_terms|join(", ") }}</p>
+        </details>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">Совпадений выше выбранного порога нет.</p>
+    {% endif %}
+    {% if dictionary_run.status == "preview" %}
+    <form method="post" action="/tagging/dictionary/apply">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="preview_id" value="{{ dictionary_run.id }}">
+      <button type="submit">Применить назначения словаря</button>
+    </form>
+    {% elif dictionary_applied %}
+    <p class="notice">Preview обработан. Повторное применение не создаст дубликаты.</p>
+    {% endif %}
+  </div>
+  {% endif %}
 </section>
 <section class="panel tags-workshop" id="assignments">
   <div class="section-heading">
