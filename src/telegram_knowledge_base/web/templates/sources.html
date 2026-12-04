@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Источники{% endblock %}
-{% block page_scripts %}<script src="/static/sources-list.js" defer></script>{% endblock %}
+{% block page_scripts %}<script src="{{ static_url('sources-list.js') }}" defer></script>{% endblock %}
 {% block content %}
 <h1>Источники</h1>
 <p>Для добавления новых публикаций откройте <a href="/imports#import-inbox">импорт каналов и инструкцию по экспорту</a>.</p>

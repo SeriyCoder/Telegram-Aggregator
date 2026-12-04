@@ -1,6 +1,7 @@
 """Local web adapter. FastAPI dependencies intentionally use call defaults."""
 # ruff: noqa: B008
 
+import hashlib
 import logging
 import math
 import secrets
@@ -112,6 +113,7 @@ from telegram_knowledge_base.config.import_paths import (
     validate_import_directory,
 )
 from telegram_knowledge_base.config.settings import Settings, load_settings
+from telegram_knowledge_base.domain.filtering import parse_search_terms
 from telegram_knowledge_base.domain.models import (
     ImportJobState,
     ImportJobStatus,
@@ -144,6 +146,17 @@ _ACTIVE_IMPORT_STATUSES = frozenset({"queued", "running", "cancel_requested"})
 _ACTIVE_KNOWLEDGE_STATUSES = frozenset({"queued", "running", "cancel_requested"})
 _LOGGER = logging.getLogger(__name__)
 _PACKAGE = Path(__file__).resolve().parent
+_STATIC_DIR = _PACKAGE / "static"
+
+
+def _static_versions(directory: Path) -> dict[str, str]:
+    return {
+        entry.name: hashlib.sha256(entry.read_bytes()).hexdigest()[:12]
+        for entry in directory.iterdir()
+        if entry.is_file()
+    }
+
+
 _EXPECTED_ORIGIN = "http://127.0.0.1:8765"
 _IMPORT_PATH_ERRORS = {
     "empty_path": "Укажите полный путь к папке.",
@@ -295,6 +308,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.knowledge_runner.recover_interrupted()
     templates = Jinja2Templates(directory=str(_PACKAGE / "templates"))
+    static_dir = _STATIC_DIR
+    static_versions = _static_versions(static_dir)
+
+    def static_url(name: str) -> str:
+        version = static_versions.get(name)
+        return f"/static/{name}" if version is None else f"/static/{name}?v={version}"
+
+    templates.env.globals["static_url"] = static_url
 
     def run_import_job(lock: AccountLock, job_id: str, cancel_event: Event) -> None:
         store = cast(Repository, app.state.repository)
@@ -499,6 +520,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "rules_open": rules_open or request.query_params.get("rules") == "open",
                 "history": feed_history_state(store),
                 "filter_notice": notice,
+                "search_terms": parse_search_terms(selected.text),
                 "unavailable_filter": unavailable,
             },
         )
@@ -590,7 +612,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.mount(
         "/static",
-        StaticFiles(directory=str(_PACKAGE / "static")),
+        StaticFiles(directory=str(static_dir)),
         name="static",
     )
 
@@ -614,6 +636,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
+        if request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @app.get("/health")
@@ -2092,16 +2116,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         delete_tag(store, tag_id)
         return RedirectResponse("/tags", status_code=303)
 
-    @app.get("/filters", response_class=HTMLResponse)
-    def filters_get(
-        request: Request, store: Repository = Depends(authenticated)
-    ) -> Response:
-        return content_response(
-            request,
-            templates,
-            "filters.html",
-            {"rules": store.list_filter_rules()},
-        )
+    @app.get("/filters")
+    def filters_get(_store: Repository = Depends(authenticated)) -> Response:
+        return RedirectResponse("/?rules=open#feed-rules", status_code=303)
 
     @app.post("/filters")
     def filter_create(
@@ -2716,7 +2733,6 @@ def content_response(
     csrf = ensure_csrf_cookie(request)
     section = {
         "feed.html": "/",
-        "filters.html": "/",
         "collections.html": "/collections",
         "collection_detail.html": "/collections",
         "tags.html": "/tags",

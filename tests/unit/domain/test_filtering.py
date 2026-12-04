@@ -1,12 +1,43 @@
 import pytest
 
 from telegram_knowledge_base.domain.filtering import (
+    SearchTerms,
     normalize_phrase,
     normalize_tag_key,
+    parse_search_terms,
     parse_search_tokens,
     validate_query,
 )
 from telegram_knowledge_base.domain.models import PostQuery
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, SearchTerms((), (), ())),
+        ("", SearchTerms((), (), ())),
+        (" , --- , !!! ,", SearchTerms((), (), ())),
+        ("Галах, ИТОН", SearchTerms(("галах", "итон"), (), ())),
+        ("  Python   News , «NOW()» ", SearchTerms(("python news", "now()"), (), ())),
+        ("\"python\", 'c++'", SearchTerms(("python", "c++"), (), ())),
+        ("итон, ИТОН, Итон", SearchTerms(("итон",), (), ())),
+        ("ИИ, ai, II, Ai", SearchTerms((), ("ии", "ai", "ii"), ())),
+        ("ок, xy, python, ок", SearchTerms(("python",), (), ("ок", "xy"))),
+        ("OR", SearchTerms((), (), ("or",))),
+        ("ab c", SearchTerms(("ab c",), (), ())),
+    ],
+)
+def test_udr2_search_text_splits_into_substrings_words_and_skipped_parts(
+    raw: str | None, expected: SearchTerms
+) -> None:
+    assert parse_search_terms(raw) == expected
+
+
+def test_udr2_search_terms_report_whether_text_condition_applies() -> None:
+    assert parse_search_terms("итон").active
+    assert parse_search_terms("ИИ").active
+    assert not parse_search_terms("ок, xy").active
+    assert not parse_search_terms(None).active
 
 
 @pytest.mark.parametrize(

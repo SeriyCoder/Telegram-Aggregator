@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from pathlib import Path
 
@@ -66,6 +67,26 @@ def test_udr14_rule_mutations_keep_auth_csrf_and_origin_protection(
         assert missing.status_code in {400, 403}
         assert foreign.status_code in {400, 403}
     assert repository.list_filter_rules() == [rule]
+
+
+def test_ui01_static_assets_keep_security_headers_and_revalidate(
+    client: TestClient,
+) -> None:
+    page = client.get("/login")
+    match = re.search(r'href="(/static/app\.css\?v=[0-9a-f]{12})"', page.text)
+    assert match is not None
+    for url in (match.group(1), "/static/app.css"):
+        response = client.get(url)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache"
+        assert "default-src 'self'" in response.headers["content-security-policy"]
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert "OneDrive" not in response.text
+        assert "telegram_knowledge_base" not in response.text
+    etag = client.get(match.group(1)).headers["etag"]
+    revalidated = client.get(match.group(1), headers={"If-None-Match": etag})
+    assert revalidated.status_code == 304
+    assert revalidated.content == b""
 
 
 def test_content_routes_do_not_serve_database_or_source_paths(

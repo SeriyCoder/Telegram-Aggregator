@@ -41,3 +41,5 @@
 | 2026-12-04 | UDR-06 (UDR-07–11) | Компактное управление источниками | `doc/work/archive/phase-1/UDR-06-memo.md`, `UDR-06-test-plan.md` |
 | 2026-12-04 | UDR-14 | Постоянные правила внутри ленты | `doc/work/archive/phase-1/UDR-14-memo.md`, `UDR-14-test-plan.md` |
 | 2026-12-04 | UDR-13 | Стабильная навигация и статус проверки | `doc/work/archive/phase-1/UDR-13-memo.md`, `UDR-13-test-plan.md` |
+| 2026-12-04 | UDR2-01 (UDR2-02–06) | Поиск по подстроке и панель фильтрации ленты | `doc/work/archive/phase-1/UDR2-01-memo.md`, `UDR2-01-test-plan.md` |
+| 2026-12-04 | UI-01 | Обновлённые CSS/JS после перезапуска GUI | `doc/work/archive/phase-1/UI-01-memo.md`, `UI-01-test-plan.md` |

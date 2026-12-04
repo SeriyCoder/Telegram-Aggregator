@@ -56,7 +56,7 @@ def test_core_pages_exist_after_login(client: TestClient) -> None:
         headers={"Origin": "http://127.0.0.1:8765"},
         follow_redirects=True,
     )
-    for route in ["/", "/tags", "/filters", "/sources", "/collections"]:
+    for route in ["/", "/tags", "/?rules=open", "/sources", "/collections"]:
         response = client.get(route)
         assert response.status_code == 200
         assert "<main" in response.text
@@ -410,7 +410,7 @@ def test_udr13_current_section_and_subnavigation_are_semantically_identified(
     suggestion = repository.list_tag_suggestions("1001", engine_version=None)[0]
     routes = {
         "/": "/",
-        "/filters": "/",
+        "/?rules=open": "/",
         "/collections": "/collections",
         created.headers["location"]: "/collections",
         "/tags": "/tags",
@@ -575,7 +575,11 @@ def test_udr06_source_list_exposes_filters_and_selected_counts(
     assert controls.find(".//*[@id='source-selection-count']") is not None
     assert controls.find(".//*[@id='source-list-status']") is not None
     assert tree.find(".//form[@id='source-delete-form']") is not None
-    assert tree.find(".//script[@src='/static/sources-list.js']") is not None
+    assert tree.find(".//script[@src='/static/sources-list.js']") is None
+    assert any(
+        script.get("src", "").startswith("/static/sources-list.js?v=")
+        for script in tree.iter("script")
+    )
 
 
 def test_udr06_paused_source_offers_resume_and_preserves_information(
@@ -629,10 +633,118 @@ def test_feed_filter_panel_contains_saved_filters_and_both_closed_help_sections(
         for summary in details.findall("summary")[:1]
     }
     assert {
-        "Сохранённые фильтры",
+        "Сохранённые фильтры: сохранить или загрузить комбинацию",
         "Как работают фильтры, теги и история?",
         "Как работают закладки и закрепления?",
     } <= closed
+
+
+def _text(node: Element | None) -> str:
+    assert node is not None
+    return " ".join("".join(node.itertext()).split())
+
+
+def test_udr2_filter_panel_is_titled_and_groups_conditions_saved_and_history(
+    feed_client: TestClient,
+) -> None:
+    root = _FeedMarkup(feed_client.get("/").text).root
+    panel = root.find(".//section[@aria-label='Фильтры публикаций']")
+    assert panel is not None
+    heading = panel.find(".//h2")
+    assert _text(heading) == "Фильтрация публикаций в ленте"
+
+    query = panel.find(".//input[@name='q']")
+    assert query is not None
+    hint = panel.find(f".//*[@id='{query.get('aria-describedby')}']")
+    hint_text = _text(hint)
+    for fragment in ("3 символ", "регистр", "запят", "ИИ", "AI"):
+        assert fragment in hint_text
+
+    refinements = panel.find(".//details[@class='feed-refinements']")
+    assert refinements is not None and "open" not in refinements.attrib
+    assert _text(refinements.find("summary")).startswith(
+        "Дополнительные условия (источники, иерархические теги, период, "
+        "покрытие тегами, закладки, закрепления)"
+    )
+    assert query not in refinements.iter("input")
+
+    actions = panel.find(".//*[@class='feed-primary-actions']")
+    assert actions is not None
+    saved = actions.find("details")
+    assert saved is not None and "open" not in saved.attrib
+    assert (
+        _text(saved.find("summary"))
+        == "Сохранённые фильтры: сохранить или загрузить комбинацию"
+    )
+    assert saved.find(".//button[@formaction='/feed/filters/save']") is not None
+    assert saved.find(".//form[@action='/feed/filters/apply-saved']") is not None
+
+    history = panel.find(".//*[@aria-labelledby='feed-history-title']")
+    assert history is not None and history not in actions.iter()
+    assert _text(history.find(".//*[@id='feed-history-title']")) == (
+        "История действий ленты"
+    )
+    labels = {}
+    for action in ("undo", "redo"):
+        form = history.find(f".//form[@action='/feed/actions/{action}']")
+        assert form is not None
+        button = form.find(".//button")
+        assert button is not None
+        labels[action] = (button.get("aria-label"), _text(button))
+        icons = button.findall(".//*[@aria-hidden='true']")
+        assert len(icons) == 1 and _text(icons[0]) in {"↶", "↷"}
+    assert labels == {
+        "undo": ("Отменить последнее действие ленты", "↶ Отменить"),
+        "redo": ("Повторить отменённое действие ленты", "↷ Повторить"),
+    }
+
+
+def test_udr2_permanent_rules_are_a_separate_section_outside_the_filter_panel(
+    feed_client: TestClient, web_database: Path
+) -> None:
+    Repository(web_database).create_filter_rule("exclude", "synthetic phrase")
+    root = _FeedMarkup(feed_client.get("/").text).root
+    panel = root.find(".//section[@aria-label='Фильтры публикаций']")
+    rules = root.find(".//section[@aria-labelledby='feed-rules-title']")
+    assert panel is not None and rules is not None
+    assert rules not in panel.iter() and panel not in rules.iter()
+    assert _text(rules.find(".//*[@id='feed-rules-title']")) == (
+        "Постоянные правила ленты"
+    )
+    assert rules.find(".//*[@id='active-feed-rules']") is not None
+    disclosure = rules.find(".//details[@id='feed-rules']")
+    assert disclosure is not None and "open" not in disclosure.attrib
+    assert panel.find(".//*[@id='active-feed-rules']") is None
+    explanation = _text(rules)
+    assert "сохранённ" in explanation and "фильтр" in explanation
+
+
+def test_udr2_bookmark_and_pin_controls_say_what_they_do(
+    feed_client: TestClient,
+) -> None:
+    token = csrf_token(feed_client.get("/").text)
+    marked = feed_client.post(
+        "/posts/1001/1/bookmark",
+        data={"present": "on", "csrf_token": token},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+    assert marked.status_code == 303
+    page = feed_client.get("/")
+    root = _FeedMarkup(page.text).root
+    names = set()
+    for card in root.findall(".//article"):
+        form = next(
+            f for f in card.iter("form") if f.get("action", "").endswith("/bookmark")
+        )
+        button = form.find(".//button")
+        assert button is not None
+        names.add((form.get("action"), button.get("aria-label")))
+        pin = card.find(".//details[@class='feed-pin']")
+        if pin is not None:
+            assert _text(pin.find("summary")) == "Закрепить на срок"
+    assert ("/posts/1001/1/bookmark", "Убрать из избранного") in names
+    assert {label for _, label in names} == {"В избранное", "Убрать из избранного"}
+    assert "поднимает" not in page.text
 
 
 def test_feed_source_choices_keep_title_id_and_selection_without_repeated_prefix(
@@ -1172,3 +1284,73 @@ def test_tags_page_exposes_accessible_three_level_taxonomy_controls(
         assert f'name="{level}"' in page.text
     assert "Область" in page.text
     assert "Подраздел" in page.text
+
+
+_STATIC_REFERENCE = re.compile(r'(?:href|src)="(/static/[^"]+)"')
+_VERSIONED_STATIC = re.compile(r"^/static/[\w.-]+\?v=[0-9a-f]{12}$")
+
+
+def test_ui01_every_static_asset_uses_a_content_versioned_url(
+    feed_client: TestClient,
+) -> None:
+    references: set[str] = set()
+    for path in ("/", "/imports", "/scheduler", "/sources", "/tags"):
+        page = feed_client.get(path)
+        assert page.status_code == 200
+        references.update(_STATIC_REFERENCE.findall(page.text))
+    assert references
+    for url in references:
+        assert _VERSIONED_STATIC.match(url), url
+    assert {url.split("?")[0] for url in references} == {
+        "/static/app.css",
+        "/static/app.js",
+        "/static/import-progress.js",
+        "/static/jobs-progress.js",
+        "/static/sources-list.js",
+    }
+    for url in references:
+        response = feed_client.get(url)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache"
+
+
+def test_ui01_static_version_changes_only_when_file_content_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, web_database: Path
+) -> None:
+    import shutil
+
+    from conftest import OfflineEventLoop
+
+    from telegram_knowledge_base.web import app as app_module
+
+    del web_database
+    static_copy = tmp_path / "static"
+    shutil.copytree(Path(app_module.__file__).parent / "static", static_copy)
+    monkeypatch.setattr(app_module, "_STATIC_DIR", static_copy)
+
+    def versions() -> tuple[dict[str, str], str]:
+        with TestClient(
+            app_module.create_app(),
+            base_url="http://127.0.0.1:8765",
+            backend_options={"loop_factory": OfflineEventLoop},
+            follow_redirects=False,
+        ) as local_client:
+            page = local_client.get("/login")
+            assert page.status_code == 200
+            urls = _STATIC_REFERENCE.findall(page.text)
+            for url in urls:
+                assert _VERSIONED_STATIC.match(url), url
+            stylesheet = local_client.get(
+                next(url for url in urls if url.startswith("/static/app.css"))
+            ).text
+        return {url.split("?")[0]: url.split("?v=")[1] for url in urls}, stylesheet
+
+    before, _ = versions()
+    unchanged, _ = versions()
+    with (static_copy / "app.css").open("a", encoding="utf-8") as stylesheet:
+        stylesheet.write("\n.ui01-synthetic-marker { color: #172033; }\n")
+    after, served = versions()
+
+    assert before == unchanged
+    assert after["/static/app.css"] != before["/static/app.css"]
+    assert after["/static/app.js"] == before["/static/app.js"]

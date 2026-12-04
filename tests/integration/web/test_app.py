@@ -2275,8 +2275,8 @@ def test_feed_exposes_exclusions_saved_filters_history_and_system_source_tags(
     assert 'name="excluded_sources"' in page.text
     assert 'name="sources"' in page.text
     assert "Сохранённые фильтры" in page.text
-    assert "Назад" in page.text
-    assert "Вперёд" in page.text
+    assert "Отменить" in page.text
+    assert "Повторить" in page.text
     assert "Источник:" in page.text
 
 
@@ -3027,7 +3027,7 @@ def test_udr13_scheduler_check_status_is_consistent_across_protected_pages(
     _scheduler_client(client)
     paths = (
         "/",
-        "/filters",
+        "/?rules=open",
         "/collections",
         "/tags",
         "/sources",
@@ -3128,3 +3128,43 @@ def test_dictionary_preview_does_not_create_assignments_before_confirmation(
             connection.execute("SELECT COUNT(*) FROM tag_assignments").fetchone()[0]
             == assignments_before
         )
+
+
+def test_udr2_feed_reports_skipped_short_search_parts_and_keeps_alternatives(
+    client: TestClient,
+) -> None:
+    _setup_session(client)
+
+    mixed = client.get("/", params={"q": "ок, YTHO"})
+    assert mixed.status_code == 200
+    notice = re.search(r'<p[^>]*id="search-notice"[^>]*>(.*?)</p>', mixed.text, re.S)
+    assert notice is not None
+    assert 'role="status"' in notice.group(0)
+    assert "«ок»" in notice.group(1) and "3 символ" in notice.group(1)
+    assert "не применено" not in notice.group(1)
+    assert "Python новости" in mixed.text and "PYTHON для" in mixed.text
+    assert "рынок и инвестиции" not in mixed.text
+
+    skipped = client.get("/", params={"q": "ок"})
+    notice = re.search(r'<p[^>]*id="search-notice"[^>]*>(.*?)</p>', skipped.text, re.S)
+    assert notice is not None and "не применено" in notice.group(1)
+    assert skipped.text.count('<article class="post">') == 6
+
+    plain = client.get("/", params={"q": "YTHO"})
+    assert 'id="search-notice"' not in plain.text
+    assert plain.text.count('<article class="post">') == 2
+
+
+def test_udr2_legacy_rules_page_redirects_to_feed_rules_only_after_login(
+    client: TestClient,
+) -> None:
+    anonymous = client.get("/filters", follow_redirects=False)
+    assert anonymous.status_code == 303
+    assert anonymous.headers["location"] in {"/login", "/setup"}
+
+    _setup_session(client)
+    response = client.get("/filters", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/?rules=open#feed-rules"
+    page = client.get(response.headers["location"])
+    assert re.search(r'<details[^>]*id="feed-rules"[^>]*\bopen\b', page.text)

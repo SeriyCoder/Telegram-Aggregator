@@ -189,7 +189,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button class="secondary" type="submit">Отменить текущий цикл</button>
   </form>
-  <script src="/static/jobs-progress.js" defer></script>
+  <script src="{{ static_url('jobs-progress.js') }}" defer></script>
 </section>
 
 <section class="panel scheduler-source-checks" aria-labelledby="scheduler-source-checks-heading">

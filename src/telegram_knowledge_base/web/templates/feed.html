@@ -8,17 +8,24 @@
   </div>
 </section>
 {% if filter_notice %}<p class="notice" role="status">{{ filter_notice }}</p>{% endif %}
+{% if search_terms.skipped %}
+<p class="notice" id="search-notice" role="status">Части поиска короче 3 символов пропущены: {% for part in search_terms.skipped %}«{{ part }}»{% if not loop.last %}, {% endif %}{% endfor %}.{% if not search_terms.active %} Текстовое условие не применено: показаны публикации по остальным условиям.{% endif %}</p>
+{% endif %}
 {% if unavailable_filter %}
 <p class="notice" role="status">В фильтре есть недоступный тег или источник. Он не заменён одноимённым объектом; исправьте выбор, чтобы управлять результатами.</p>
 {% endif %}
 <section class="feed-controls" aria-label="Фильтры публикаций">
+<h2 class="feed-panel-title">Фильтрация публикаций в ленте</h2>
 <form id="feed-filters" class="filter-bar feed-filter-bar" method="post" action="/feed/filters/apply">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <fieldset class="feed-filter-search">
   <legend>Поиск и теги</legend>
+  <div class="feed-query-field">
   <label>Поиск
-    <input id="feed-query" type="search" name="q" value="{{ filters.get('q', '') }}" placeholder="Слова из публикации">
+    <input id="feed-query" type="search" name="q" value="{{ filters.get('q', '') }}" placeholder="Часть слова или фразы" aria-describedby="feed-query-hint">
   </label>
+  <p id="feed-query-hint" class="field-hint">Без учёта регистра, часть слова от 3 символов. Несколько вариантов — через запятую, подойдёт любой. Короче 3 символов не ищется, кроме «ИИ» и «AI».</p>
+  </div>
   <label>Включить теги
     <input name="tags" value="{{ filters.get('tags', '') }}" placeholder="python, политика">
   </label>
@@ -35,7 +42,7 @@
     'закрепления' if filters.get('pin_state', 'all') != 'all' else ''
   ] | select | join(', ') %}
   <details class="feed-refinements">
-  <summary>Источники, период и другие условия{% if active_groups %} <span class="feed-active-groups">Применено: {{ active_groups }}</span>{% endif %}</summary>
+  <summary>Дополнительные условия (источники, иерархические теги, период, покрытие тегами, закладки, закрепления){% if active_groups %} <span class="feed-active-groups">Применено: {{ active_groups }}</span>{% endif %}</summary>
   <div class="feed-filter-pickers">
   <fieldset class="feed-filter-sources">
     <legend>Источники</legend>
@@ -112,26 +119,73 @@
 </form>
 <div class="feed-action-row">
   <div class="feed-primary-actions">
-    <button form="feed-filters" type="submit">Применить фильтр</button>
-    <button class="secondary" type="submit" form="feed-filter-reset">Очистить фильтр</button>
-  </div>
-  <div class="feed-history" role="group" aria-label="История действий ленты">
-    <span class="muted">История действий</span>
-    <form method="post" action="/feed/actions/undo">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="return_to" value="/">
-      <button type="submit" {% if not history.can_undo %}disabled{% endif %}>Назад</button>
-    </form>
-    <form method="post" action="/feed/actions/redo">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="return_to" value="/">
-      <button type="submit" {% if not history.can_redo %}disabled{% endif %}>Вперёд</button>
-    </form>
+    <div class="feed-primary-buttons">
+      <button form="feed-filters" type="submit">Применить фильтр</button>
+      <button class="secondary" type="submit" form="feed-filter-reset">Очистить фильтр</button>
+    </div>
+    <details class="feed-saved-filters">
+      <summary>Сохранённые фильтры: сохранить или загрузить комбинацию</summary>
+      <div class="feed-saved-content">
+      <section class="feed-save-filter" aria-label="Сохранить комбинацию">
+      <label class="save-filter-name">Имя сохранённого фильтра
+        <input form="feed-filters" name="name" maxlength="100" placeholder="Например, важные каналы">
+      </label>
+      <label class="check-row replace-filter">
+        <input form="feed-filters" type="checkbox" name="replace" value="on">
+        Заменить фильтр с таким именем
+      </label>
+      <button class="secondary" form="feed-filters" type="submit" formaction="/feed/filters/save">Сохранить комбинацию</button>
+      </section>
+      <form method="post" action="/feed/filters/apply-saved" class="saved-filter-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Сохранённые фильтры
+          <select name="saved_filter_id" required>
+            <option value="">Выберите фильтр</option>
+            {% for saved_filter in saved_filters %}
+            <option value="{{ saved_filter.id }}">{{ saved_filter.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit">Загрузить</button>
+      </form>
+      </div>
+    </details>
   </div>
 </div>
 <div class="feed-filter-tools">
+<details class="help-panel compact-help coverage-filter-help">
+  <summary>Как работают фильтры, теги и история?</summary>
+  <p>Поиск ищет часть слова или фразы без учёта регистра: «галах» найдёт «Галахическая». Пробелы внутри варианта сохраняются — «python новости» ищется как одна фраза. Запятая разделяет варианты, достаточно совпадения с любым. Варианты короче 3 символов пропускаются с уведомлением, кроме «ИИ» и «AI», которые ищутся как отдельное слово.</p>
+  <p>Внутри каждого списка достаточно одного совпадения; включённые категории пересекаются. Исключённый тег или источник имеет приоритет. Системный чип «Источник: …» выбирает точный Telegram ID и не является пользовательским тегом.</p>
+  {% if taxonomy_filter_choices %}<p>Иерархический выбор области или подраздела разворачивается в конечные теги. Несколько выборов внутри одного списка объединяются через OR; включение и исключение применяются независимо, исключение имеет приоритет.</p>{% endif %}
+  <p>Сохранённый фильтр — живая комбинация критериев, а не снимок сборника и не постоянное правило. Крестик убирает пользовательский тег только с этого поста и подавляет его автоматические причины; явное добавление возвращает ручную отметку.</p>
+  <p>«Отменить» и «Повторить» меняют только три последних действия ленты: фильтры, избранное, закрепления и пользовательские теги. Действия в сборниках, постоянные правила, каталог и блокировки причин в историю не входят.</p>
+</details>
+<details class="help-panel compact-help">
+  <summary>Как работают закладки и закрепления?</summary>
+  <p>«В избранное» (закладка) бессрочно отмечает публикацию во всём локальном архиве. Закрепление — такая же отметка, но со сроком и лимитом на каждый источник. Порядок ленты оно не меняет: публикации всегда идут по дате. Найти отмеченные можно в «Дополнительных условиях» через «Закладки» или «Закрепления».</p>
+  <p>Срок вводится по местному времени, пустое поле означает бессрочно. Истёкшие закрепления перестают отображаться.</p>
+</details>
+</div>
+<div class="feed-history" role="group" aria-labelledby="feed-history-title">
+  <h3 id="feed-history-title">История действий ленты</h3>
+  <form method="post" action="/feed/actions/undo">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="return_to" value="/">
+    <button type="submit" aria-label="Отменить последнее действие ленты" {% if not history.can_undo %}disabled{% endif %}><span aria-hidden="true">↶</span> Отменить</button>
+  </form>
+  <form method="post" action="/feed/actions/redo">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="return_to" value="/">
+    <button type="submit" aria-label="Повторить отменённое действие ленты" {% if not history.can_redo %}disabled{% endif %}><span aria-hidden="true">↷</span> Повторить</button>
+  </form>
+</div>
+</section>
+<section class="feed-rules-panel" aria-labelledby="feed-rules-title">
+<h2 id="feed-rules-title" class="feed-panel-title">Постоянные правила ленты</h2>
+<p class="feed-rules-intro">Правила действуют всегда: на ленту и на обновление состава сборника, пока вы их не выключите. Фильтр и сохранённые фильтры выше — только критерии просмотра, которые меняются в любой момент.</p>
 <div class="active-feed-rules" id="active-feed-rules">
-  <strong>Постоянные правила:</strong>
+  <strong>Активные:</strong>
   {% for rule in rules if rule.enabled %}
   <span class="feed-rule-chip">{{ 'Включить' if rule.kind == 'include' else 'Исключить' }}: {{ rule.phrase }}</span>
   {% else %}
@@ -140,48 +194,9 @@
 </div>
 <details class="feed-rules" id="feed-rules"{% if rules_open %} open{% endif %}>
   <summary>Управление постоянными правилами</summary>
-  <p>Постоянные правила действуют на ленту и обновление состава сборника. Включающие фразы объединяются по принципу «любая», исключающие имеют приоритет. Текущий фильтр выше меняет только критерии просмотра. Правила не удаляют публикации, не фильтруют импорт и не меняют уже сохранённый снимок сборника.</p>
+  <p>Включающие фразы объединяются по принципу «любая», исключающие имеют приоритет. Правила не удаляют публикации, не фильтруют импорт и не меняют уже сохранённый снимок сборника.</p>
   {% include "_filter_rules.html" %}
 </details>
-<details class="feed-saved-filters">
-  <summary>Сохранённые фильтры</summary>
-  <div class="feed-saved-content">
-  <section class="feed-save-filter" aria-label="Сохранить комбинацию">
-  <label class="save-filter-name">Имя сохранённого фильтра
-    <input form="feed-filters" name="name" maxlength="100" placeholder="Например, важные каналы">
-  </label>
-  <label class="check-row replace-filter">
-    <input form="feed-filters" type="checkbox" name="replace" value="on">
-    Заменить фильтр с таким именем
-  </label>
-  <button class="secondary" form="feed-filters" type="submit" formaction="/feed/filters/save">Сохранить комбинацию</button>
-  </section>
-  <form method="post" action="/feed/filters/apply-saved" class="saved-filter-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Сохранённые фильтры
-      <select name="saved_filter_id" required>
-        <option value="">Выберите фильтр</option>
-        {% for saved_filter in saved_filters %}
-        <option value="{{ saved_filter.id }}">{{ saved_filter.name }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <button type="submit">Загрузить</button>
-  </form>
-  </div>
-</details>
-<details class="help-panel compact-help coverage-filter-help">
-  <summary>Как работают фильтры, теги и история?</summary>
-  <p>Внутри каждого списка достаточно одного совпадения; включённые категории пересекаются. Исключённый тег или источник имеет приоритет. Системный чип «Источник: …» выбирает точный Telegram ID и не является пользовательским тегом.</p>
-  {% if taxonomy_filter_choices %}<p>Иерархический выбор области или подраздела разворачивается в конечные теги. Несколько выборов внутри одного списка объединяются через OR; включение и исключение применяются независимо, исключение имеет приоритет.</p>{% endif %}
-  <p>Сохранённый фильтр — живая комбинация критериев, а не снимок сборника. Крестик убирает пользовательский тег только с этого поста и подавляет его автоматические причины; явное добавление возвращает ручную отметку.</p>
-  <p>«Назад» и «Вперёд» меняют только три последних действия ленты: фильтры, закладки, закрепления и пользовательские теги. Действия в сборниках, правила, каталог и блокировки причин в историю не входят.</p>
-</details>
-<details class="help-panel compact-help">
-  <summary>Как работают закладки и закрепления?</summary>
-  <p>Закладка отмечает публикацию во всём локальном архиве. Закрепление отдельно поднимает публикацию в подборках закреплённых; лимит действует для каждого источника. Срок вводится по местному времени, пустое поле означает бессрочно. Истёкшие закрепления перестают отображаться.</p>
-</details>
-</div>
 </section>
 <datalist id="tag-options">
   {% for tag in tags %}<option value="{{ tag.name }}">{% endfor %}
@@ -197,13 +212,13 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="history_scope" value="feed">
         <input type="hidden" name="return_to" value="/">
-        <button class="icon-button" type="submit" name="present" value="{% if not record.bookmarked %}on{% endif %}" aria-label="Закладка" aria-pressed="{{ 'true' if record.bookmarked else 'false' }}">
-          {% if record.bookmarked %}В закладках{% else %}Сохранить{% endif %}
+        <button class="icon-button{% if record.bookmarked %} is-bookmarked{% endif %}" type="submit" name="present" value="{% if not record.bookmarked %}on{% endif %}" aria-label="{{ 'Убрать из избранного' if record.bookmarked else 'В избранное' }}">
+          <span aria-hidden="true">{{ '★' if record.bookmarked else '☆' }}</span> {{ 'Убрать из избранного' if record.bookmarked else 'В избранное' }}
         </button>
       </form>
     </header>
     <details class="feed-pin{% if record.pinned %} is-pinned{% endif %}">
-      <summary>{{ 'Закреплено' if record.pinned else 'Без закрепления' }}</summary>
+      <summary>{{ 'Закреплено — изменить срок' if record.pinned else 'Закрепить на срок' }}</summary>
       <form class="pin-form" method="post" action="/posts/{{ record.source_id }}/{{ record.post.message_id }}/pin">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="history_scope" value="feed">

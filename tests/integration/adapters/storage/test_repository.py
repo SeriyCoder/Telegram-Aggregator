@@ -5,6 +5,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1049,35 +1050,160 @@ def test_feed_coverage_counts_unique_effective_tags_before_pagination(
     assert {record.post.message_id for record in second_page.items} == {4}
 
 
-def test_full_text_search_handles_cyrillic_case_and_and_tokens(
+def _found(repository: Repository, text: str, **criteria: Any) -> set[tuple[str, int]]:
+    page = repository.query_posts(PostQuery(text=text, **criteria))
+    return {(item.source_id, item.post.message_id) for item in page.items}
+
+
+def test_full_text_search_handles_cyrillic_case_and_comma_alternatives(
     knowledge_repository: Repository,
 ) -> None:
-    cyrillic = knowledge_repository.query_posts(PostQuery(text="ИЗРАИЛЬ"))
-    conjunction = knowledge_repository.query_posts(PostQuery(text="python sqlite"))
-
-    assert len(cyrillic.items) == 2
-    assert [(item.source_id, item.post.message_id) for item in conjunction.items] == [
-        ("1001", 1)
-    ]
+    assert _found(knowledge_repository, "ИЗРАИЛЬ") == {("1001", 2), ("1002", 1)}
+    # One comma-free part is one continuous substring, not separate words.
+    assert _found(knowledge_repository, "python sqlite") == set()
+    assert _found(knowledge_repository, "python, sqlite") == {
+        ("1001", 1),
+        ("1001", 3),
+    }
 
 
 @pytest.mark.parametrize(
     ("search", "expected"),
     [
-        ("OR", [("1002", 2)]),
-        ("NOW()", [("1001", 4)]),
-        ('"python"', [("1001", 1), ("1001", 3)]),
-        ("нет совпадений", []),
+        ("YTHO", {("1001", 1), ("1001", 3)}),
+        ("ЗРАИЛ", {("1001", 2), ("1002", 1)}),
+        ("кономик", {("1001", 2)}),
+        ("python новости", {("1001", 1)}),
+        ("НОВОСТИ: sql", {("1001", 1)}),
+        ("YTHO, кономик", {("1001", 1), ("1001", 2), ("1001", 3)}),
+        (" YTHO ,, нет совпадений , ", {("1001", 1), ("1001", 3)}),
+    ],
+)
+def test_udr2_search_finds_case_insensitive_substrings_and_any_comma_part(
+    knowledge_repository: Repository, search: str, expected: set[tuple[str, int]]
+) -> None:
+    assert _found(knowledge_repository, search) == expected
+
+
+@pytest.mark.parametrize(
+    ("search", "expected"),
+    [
+        ("NOW()", {("1001", 4)}),
+        ('"python"', {("1001", 1), ("1001", 3)}),
+        ("нет совпадений", set()),
+        ('"; DROP TABLE posts; --', set()),
+        ("NEAR(python sqlite)", set()),
+        ('a"b"c* OR ^python', set()),
+        ("реклама", {("1001", 4), ("1002", 2)}),
     ],
 )
 def test_search_treats_special_input_as_literal_text_not_syntax(
     knowledge_repository: Repository,
     search: str,
-    expected: list[tuple[str, int]],
+    expected: set[tuple[str, int]],
 ) -> None:
-    page = knowledge_repository.query_posts(PostQuery(text=search))
+    assert _found(knowledge_repository, search) == expected
+    assert len(knowledge_repository.query_posts(PostQuery()).items) == 6
 
-    assert [(item.source_id, item.post.message_id) for item in page.items] == expected
+
+@pytest.mark.parametrize("search", ["OR", "ок", "a, б", " , xy , "])
+def test_udr2_search_parts_shorter_than_three_characters_do_not_narrow_feed(
+    knowledge_repository: Repository, search: str
+) -> None:
+    assert len(knowledge_repository.query_posts(PostQuery(text=search)).items) == 6
+
+
+def test_udr2_short_parts_are_skipped_but_longer_alternatives_still_apply(
+    knowledge_repository: Repository,
+) -> None:
+    assert _found(knowledge_repository, "ок, YTHO") == {("1001", 1), ("1001", 3)}
+
+
+def test_udr2_ai_abbreviations_match_whole_words_only(
+    knowledge_repository: Repository,
+) -> None:
+    knowledge_repository.save_import(
+        Source("1003", None, "Synthetic AI", True, True),
+        [
+            Post(1, "Новости ИИ сегодня", "2026-01-05T10:00:00Z"),
+            Post(2, "Поэзия ПИИТ без машин", "2026-01-05T11:00:00Z"),
+            Post(3, "New AI tools", "2026-01-05T12:00:00Z"),
+            Post(4, "He said hello", "2026-01-05T13:00:00Z"),
+            Post(5, "Part II of the series", "2026-01-05T14:00:00Z"),
+        ],
+    )
+
+    assert _found(knowledge_repository, "ии") == {("1003", 1)}
+    assert _found(knowledge_repository, "Ai") == {("1003", 3)}
+    assert _found(knowledge_repository, "II") == {("1003", 5)}
+    assert _found(knowledge_repository, "ИИ, ai, кономик") == {
+        ("1003", 1),
+        ("1003", 3),
+        ("1001", 2),
+    }
+
+
+def test_udr2_search_alternatives_intersect_other_filters_before_pagination(
+    knowledge_repository: Repository,
+) -> None:
+    criteria = PostQuery(text="YTHO, зраил", source_ids=("1001",), limit=2)
+    first = knowledge_repository.query_posts(criteria)
+    assert len(first.items) == 2 and first.next_cursor is not None
+    second = knowledge_repository.query_posts(
+        PostQuery(
+            text="YTHO, зраил",
+            source_ids=("1001",),
+            limit=2,
+            cursor=first.next_cursor,
+        )
+    )
+    seen = [
+        (item.source_id, item.post.message_id) for item in first.items + second.items
+    ]
+    assert sorted(seen) == [("1001", 1), ("1001", 2), ("1001", 3)]
+    assert second.next_cursor is None
+    assert _found(
+        knowledge_repository, "YTHO, зраил", excluded_source_ids=("1001",)
+    ) == {("1002", 1)}
+
+
+def test_udr2_substring_index_follows_insert_update_delete_and_source_removal(
+    knowledge_repository: Repository,
+) -> None:
+    source = Source("1001", None, "Synthetic Tech", True, True)
+    knowledge_repository.save_import(
+        source, [Post(5, "новый редкийтермин", "2026-01-04T10:00:00Z")]
+    )
+    assert _found(knowledge_repository, "едкийтерм") == {("1001", 5)}
+
+    with sqlite3.connect(knowledge_repository.database) as connection:
+        connection.execute(
+            "UPDATE posts SET text = ? "
+            "WHERE source_id = (SELECT id FROM sources WHERE telegram_id = ?) "
+            "AND message_id = ?",
+            ("заменённыйвариант", "1001", 5),
+        )
+    assert _found(knowledge_repository, "едкийтерм") == set()
+    assert _found(knowledge_repository, "енённыйвар") == {("1001", 5)}
+
+    knowledge_repository.delete_sources(["1001"], exclude_from_import=False)
+    assert _found(knowledge_repository, "енённыйвар") == set()
+    assert _found(knowledge_repository, "YTHO") == set()
+    assert _found(knowledge_repository, "зраил") == {("1002", 1)}
+
+
+def test_udr2_collection_refresh_uses_the_same_substring_alternatives(
+    knowledge_repository: Repository,
+) -> None:
+    collection = knowledge_repository.create_collection(
+        "Alternatives", PostQuery(text="YTHO, ок, кономик")
+    )
+    knowledge_repository.refresh_collection(collection.id)
+
+    assert {
+        (item.source_id, item.post.message_id)
+        for item in knowledge_repository.query_collection(collection.id).items
+    } == {("1001", 1), ("1001", 2), ("1001", 3)}
 
 
 def test_empty_search_query_returns_the_unsearched_filtered_feed(

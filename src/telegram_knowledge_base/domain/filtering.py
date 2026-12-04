@@ -1,9 +1,50 @@
 import base64
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime
 
 from telegram_knowledge_base.domain.models import PostQuery
+
+
+@dataclass(frozen=True)
+class SearchTerms:
+    """Feed search text split by commas: substrings, whole words and skipped parts."""
+
+    substrings: tuple[str, ...]
+    words: tuple[str, ...]
+    skipped: tuple[str, ...]
+
+    @property
+    def active(self) -> bool:
+        return bool(self.substrings or self.words)
+
+
+_EDGE_QUOTES = "\"'«»„“”‘’` \t\r\n"
+_WORD_EXCEPTIONS = frozenset({"ии", "ai", "ii"})
+MIN_SUBSTRING_LENGTH = 3
+
+
+def parse_search_terms(text: str | None) -> SearchTerms:
+    substrings: list[str] = []
+    words: list[str] = []
+    skipped: list[str] = []
+    if text is None:
+        return SearchTerms((), (), ())
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    for raw_part in normalized.split(","):
+        part = " ".join(raw_part.strip(_EDGE_QUOTES).split())
+        if not re.search(r"[^\W_]", part):
+            continue
+        if part in _WORD_EXCEPTIONS:
+            target = words
+        elif len(part) >= MIN_SUBSTRING_LENGTH:
+            target = substrings
+        else:
+            target = skipped
+        if part not in target:
+            target.append(part)
+    return SearchTerms(tuple(substrings), tuple(words), tuple(skipped))
 
 
 def normalize_tag_key(name: str) -> str:

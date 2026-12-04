@@ -17,7 +17,7 @@ from telegram_knowledge_base.domain.filtering import (
     decode_cursor,
     encode_cursor,
     normalize_tag_key,
-    parse_search_tokens,
+    parse_search_terms,
     validate_query,
 )
 from telegram_knowledge_base.domain.models import (
@@ -2334,12 +2334,22 @@ class Repository:
         now = _utc_now()
         conditions: list[str] = []
         where_parameters: list[object] = []
-        tokens = parse_search_tokens(query.text)
-        if tokens:
-            conditions.append(
-                "posts.rowid IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?)"
-            )
-            where_parameters.append(" AND ".join(f'"{token}"' for token in tokens))
+        terms = parse_search_terms(query.text)
+        if terms.active:
+            matches: list[str] = []
+            if terms.substrings:
+                matches.append(
+                    "posts.rowid IN (SELECT rowid FROM posts_trigram "
+                    "WHERE posts_trigram MATCH ?)"
+                )
+                where_parameters.append(_fts_alternatives(terms.substrings))
+            if terms.words:
+                matches.append(
+                    "posts.rowid IN (SELECT rowid FROM posts_fts "
+                    "WHERE posts_fts MATCH ?)"
+                )
+                where_parameters.append(_fts_alternatives(terms.words))
+            conditions.append(f"({' OR '.join(matches)})")
         if query.source_id is not None:
             conditions.append("sources.telegram_id = ?")
             where_parameters.append(query.source_id)
@@ -4397,6 +4407,11 @@ def _matches_tag_count(count: int, bucket: str) -> bool:
     if bucket == "2":
         return count == 2
     return count >= 3
+
+
+def _fts_alternatives(parts: tuple[str, ...]) -> str:
+    # Each part is one quoted FTS5 string, so operators and quotes stay literal.
+    return " OR ".join('"' + part.replace('"', '""') + '"' for part in parts)
 
 
 def _utc_now() -> str:
